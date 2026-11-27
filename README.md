@@ -16,10 +16,12 @@ Use it only for videos you own or have permission to use.
 
 ## AI voiceover (optional, ElevenLabs)
 
-Add `ELEVENLABS_API_KEY` in Render (Environment tab) to turn on **Generate voiceover**. It reads the clip's
-commentary in the voice you pick, using ElevenLabs' cheapest model (Flash v2.5, about 1 credit per 2 characters,
-so roughly 80 credits per commentary). It only runs when you press the button, and the same text and voice
-are never paid for twice.
+Add `ELEVENLABS_API_KEY` in Render (Environment tab). Pick a voice at the top of the page from your own
+ElevenLabs voices or the ElevenLabs Voice Library (thousands of English voices; press play to hear a free
+preview), and a delivery style (natural, lively, dramatic, calm, fast). Then press **Voiceover** on a clip and
+listen to it right on the card. It uses ElevenLabs' cheapest model (Flash v2.5, about 1 credit per 2 characters,
+so roughly 80 credits per commentary), only runs when you press the button, and the same text, voice and style
+are never paid for twice. A library voice is added to your ElevenLabs account the first time you use it.
 
 ## Run on Render (free plan)
 

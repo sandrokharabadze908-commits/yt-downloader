@@ -7,68 +7,107 @@
 <style>
   :root { --bg:#0f1115; --card:#181b22; --line:#2a2f3a; --text:#e8eaf0; --muted:#9aa1b2; --accent:#ff4d4d; --ok:#3ecf8e; --warn:#f5b041; }
   * { box-sizing:border-box; }
-  body { margin:0; font:15px/1.5 system-ui,-apple-system,Segoe UI,Roboto,sans-serif; background:var(--bg); color:var(--text); }
-  header { padding:18px 24px; border-bottom:1px solid var(--line); display:flex; align-items:center; gap:12px; flex-wrap:wrap; }
-  header h1 { margin:0; font-size:20px; } header h1 span { color:var(--accent); }
+  body { margin:0; font:14px/1.45 system-ui,-apple-system,Segoe UI,Roboto,sans-serif; background:var(--bg); color:var(--text); }
+  header { padding:14px 20px; border-bottom:1px solid var(--line); display:flex; align-items:center; gap:12px; flex-wrap:wrap; }
+  header h1 { margin:0; font-size:18px; } header h1 span { color:var(--accent); }
   .sub { color:var(--muted); font-size:13px; }
-  main { max-width:1150px; margin:0 auto; padding:20px 24px 80px; }
-  .add { display:flex; gap:8px; margin-bottom:6px; }
-  input[type=text], textarea, select { background:#11141a; border:1px solid var(--line); color:var(--text); border-radius:8px; padding:9px 12px; font:inherit; }
-  input[type=text] { width:100%; }
-  textarea { width:100%; resize:vertical; min-height:120px; line-height:1.55; font-size:16px; }
-  button, .btn { background:#2a2f3a; color:var(--text); border:1px solid var(--line); border-radius:8px; padding:8px 13px; font:inherit; cursor:pointer; text-decoration:none; display:inline-block; white-space:nowrap; }
+  main { padding:16px 20px 100px; max-width:1600px; margin:0 auto; }
+  input[type=text], textarea, select { background:#11141a; border:1px solid var(--line); color:var(--text); border-radius:7px; padding:7px 10px; font:inherit; }
+  textarea { width:100%; resize:vertical; height:78px; font-size:13px; }
+  button, .btn { background:#2a2f3a; color:var(--text); border:1px solid var(--line); border-radius:7px; padding:7px 12px; font:inherit; cursor:pointer; white-space:nowrap; }
   button:hover:not(:disabled) { border-color:#4a5163; }
-  button:disabled { opacity:.5; cursor:default; }
+  button:disabled { opacity:.45; cursor:default; }
   .primary { background:var(--accent); border-color:var(--accent); color:#fff; font-weight:600; }
-  .small { padding:5px 10px; font-size:13px; }
-  .bar { display:flex; gap:8px; align-items:center; flex-wrap:wrap; margin:14px 0; }
-  .sticky { position:sticky; top:0; z-index:5; background:var(--bg); padding:10px 0; border-bottom:1px solid var(--line); }
-  .notice { background:#2b2412; border:1px solid #5c4a1c; color:#f3dca0; padding:10px 14px; border-radius:8px; margin-bottom:10px; font-size:14px; }
-  .card { background:var(--card); border:1px solid var(--line); border-radius:12px; margin-bottom:16px; }
-  .head { display:flex; gap:10px; align-items:center; padding:10px 14px; border-bottom:1px solid var(--line); }
-  .title { font-weight:600; flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-  .body { display:grid; grid-template-columns:330px 1fr; gap:16px; padding:14px; }
-  .player { width:100%; aspect-ratio:9/16; max-height:600px; border:0; border-radius:10px; background:#000; }
-  .meta { color:var(--muted); font-size:13px; }
-  .status { font-size:13px; margin-top:6px; min-height:20px; }
+  .small { padding:4px 9px; font-size:12px; }
+  .panel { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:12px; margin-bottom:12px; }
+  .row { display:flex; gap:8px; flex-wrap:wrap; align-items:center; }
+  .grow { flex:1; min-width:200px; }
+  .meta { color:var(--muted); font-size:12px; }
+  .notice { background:#2b2412; border:1px solid #5c4a1c; color:#f3dca0; padding:8px 12px; border-radius:8px; margin-bottom:10px; font-size:13px; }
   .busy { color:var(--warn); } .err { color:#ff8a8a; white-space:pre-wrap; } .good { color:var(--ok); }
-  .row { display:flex; gap:8px; flex-wrap:wrap; align-items:center; margin-top:10px; }
-  .row input[type=text] { flex:1; min-width:180px; width:auto; padding:6px 10px; font-size:13px; }
-  .section { margin-top:14px; padding-top:12px; border-top:1px solid var(--line); }
-  .empty { text-align:center; color:var(--muted); padding:40px; border:1px dashed var(--line); border-radius:12px; }
-  .spin { display:inline-block; width:10px; height:10px; border:2px solid currentColor; border-right-color:transparent; border-radius:50%; animation:r .8s linear infinite; vertical-align:-1px; margin-right:5px; }
+  .spin { display:inline-block; width:9px; height:9px; border:2px solid currentColor; border-right-color:transparent; border-radius:50%; animation:r .8s linear infinite; vertical-align:-1px; margin-right:4px; }
   @keyframes r { to { transform:rotate(360deg); } }
-  @media (max-width:760px) { .body { grid-template-columns:1fr; } .player { max-height:520px; } }
+  /* clips: compact cards, left to right */
+  #grid { display:grid; grid-template-columns:repeat(auto-fill, minmax(205px, 1fr)); gap:12px; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:8px; display:flex; flex-direction:column; gap:6px; min-width:0; }
+  .chead { display:flex; align-items:center; gap:4px; }
+  .num { background:#2a2f3a; border-radius:5px; padding:0 6px; font-weight:700; font-size:12px; }
+  .title { flex:1; min-width:0; font-size:12px; font-weight:600; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .icon { background:none; border:0; color:var(--muted); padding:2px 4px; font-size:13px; }
+  .icon:hover { color:var(--text); }
+  .pwrap { height:300px; border-radius:8px; overflow:hidden; background:#000; }
+  .player { width:100%; height:100%; border:0; display:block; object-fit:contain; background:#000; }
+  .card audio { width:100%; height:32px; }
+  .status { font-size:12px; min-height:0; }
+  .empty { text-align:center; color:var(--muted); padding:40px; border:1px dashed var(--line); border-radius:10px; }
+  /* voice browser */
+  #voiceList { max-height:260px; overflow:auto; margin-top:8px; display:grid; grid-template-columns:repeat(auto-fill, minmax(260px,1fr)); gap:6px; }
+  .voice { display:flex; align-items:center; gap:8px; padding:6px 8px; border:1px solid var(--line); border-radius:7px; cursor:pointer; }
+  .voice.sel { border-color:var(--accent); background:#2a1a1c; }
+  .voice .vn { font-weight:600; font-size:13px; } .voice .vi { color:var(--muted); font-size:11px; }
+  .play { width:28px; height:28px; border-radius:50%; padding:0; flex:none; }
+  details summary { cursor:pointer; }
+  .export { position:sticky; bottom:0; background:var(--bg); border-top:1px solid var(--line); padding:10px 20px; margin:16px -20px -100px; }
 </style>
 </head>
 <body>
 <header>
   <h1><span>&#9654;</span> YT downloader</h1>
-  <div class="sub">Paste TikTok or Instagram Reels links. Give each one a short commentary that plays after it, add a voiceover, then download the whole compilation for Premiere Pro.</div>
+  <div class="sub">Add clips, give each a short English commentary and voiceover, then export one Premiere package for all of them at the end.</div>
 </header>
 <main>
   <div id="notices"></div>
-  <form class="add" id="addForm">
-    <input type="text" id="url" placeholder="Paste a TikTok or Instagram Reels link" autocomplete="off">
-    <button class="primary" type="submit">Add</button>
-  </form>
-  <div class="meta">Adding a link only shows the video. Nothing is downloaded until you generate something or download. Only use videos you have permission to use.</div>
 
-  <div class="bar sticky">
-    <button id="allBtn" class="primary">Download all for Premiere</button>
-    <button id="combineBtn" title="Renders one finished video: each clip, then its commentary voiceover over the clip's last frame">Combine ticked into one video</button>
-    <span class="meta" id="msg"></span>
-    <span style="flex:1"></span>
-    <button id="cookiesBtn" class="small">Site cookies</button>
-    <input type="file" id="cookiesFile" accept=".txt" hidden>
+  <div class="panel">
+    <form class="row" id="addForm">
+      <input type="text" class="grow" id="url" placeholder="Paste a TikTok or Instagram Reels link" autocomplete="off">
+      <button class="primary" type="submit">Add clip</button>
+      <button type="button" id="cookiesBtn" class="small">Site cookies</button>
+      <input type="file" id="cookiesFile" accept=".txt" hidden>
+    </form>
+    <div class="meta" style="margin-top:6px">Adding a link only shows the clip. Nothing is downloaded until you export. Only use clips you have permission to use.</div>
   </div>
-  <div id="list"></div>
+
+  <div class="panel" id="voicePanel">
+    <div class="row">
+      <b>Voice</b>
+      <span id="curVoice" class="meta"></span>
+      <select id="style" title="How the voice delivers the line"></select>
+      <span class="grow"></span>
+      <span class="meta">Press ▶ to hear a voice (free). This voice and style are used when you press Voiceover on a clip.</span>
+    </div>
+    <details id="voiceBrowser" style="margin-top:8px">
+      <summary class="meta">Choose a voice: your voices plus thousands of English voices from the ElevenLabs library</summary>
+      <div class="row" style="margin-top:8px">
+        <select id="vsrc"><option value="mine">My voices</option><option value="library">Voice library</option></select>
+        <input type="text" id="vsearch" class="grow" placeholder="Search the library, e.g. deep, narrator, british, energetic">
+        <select id="vgender"><option value="">Any gender</option><option value="male">Male</option><option value="female">Female</option><option value="neutral">Neutral</option></select>
+        <button class="small" id="vgo">Search</button>
+      </div>
+      <div id="voiceList"></div>
+      <div class="row" style="margin-top:6px"><button class="small" id="vmore" style="display:none">Load more</button><span class="meta" id="vmsg"></span></div>
+    </details>
+  </div>
+
+  <div id="grid"></div>
+
+  <div class="export">
+    <div class="row">
+      <button id="exportBtn" class="primary">Export Premiere package (all clips)</button>
+      <button id="combineBtn" title="Renders one finished video: each clip, then its commentary over the clip's last frame">Render one combined video</button>
+      <span id="counts" class="meta"></span>
+      <span id="msg" class="meta"></span>
+    </div>
+  </div>
 </main>
 <script>
 const $ = s => document.querySelector(s);
-let state = { videos: [] }, voiceList = null;
-const cards = new Map();   // id -> card element (built once, then patched, so players and typing aren't interrupted)
-const dirty = new Set();   // scripts with unsaved typing
+let state = { videos: [] };
+const cards = new Map();   // id -> element, built once and patched so players and typing aren't interrupted
+const dirty = new Set();
+const KEY = "ytd-voice";
+let chosen = JSON.parse(localStorage.getItem(KEY) || "null");   // {id, name, info, preview}
+let previewAudio = new Audio(), lib = { page: 0 };
 
 async function api(path, opts = {}) {
   const r = await fetch(path, { headers: { "Content-Type": "application/json" }, ...opts });
@@ -76,32 +115,38 @@ async function api(path, opts = {}) {
   return r;
 }
 const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({ "&":"&amp;", "<":"&lt;", ">":"&gt;", '"':"&quot;" }[c]));
-const fmt = s => { s = Math.round(s || 0); return `${Math.floor(s/60)}:${String(s%60).padStart(2,"0")}`; };
-const msg = m => { $("#msg").textContent = m; };
+const msg = m => { $("#msg").innerHTML = m; };
 const spin = t => `<span class="busy"><span class="spin"></span>${t}</span>`;
+const words = t => (t || "").trim().split(/\s+/).filter(Boolean).length;
 
 async function refresh() {
-  try { state = await (await api("/api/videos")).json(); render(); loadVoices(); } catch (e) { console.log(e); }
+  try { state = await (await api("/api/videos")).json(); render(); } catch (e) { console.log(e); }
 }
 
 function render() {
   const n = [];
-  if (!state.ai_ready) n.push(`<div class="notice">AI scripts are off until <b>ANTHROPIC_API_KEY</b> is added in Render. You can still write scripts yourself.</div>`);
-  if (state.videos.some(v => /log ?in|sign in|bot|cookies|private|rate.?limit/i.test((v.prep_error || "") + (v.ai_error || "") + (v.vo_error || ""))) && !state.cookies)
-    n.push(`<div class="notice">The site wants this server to log in. Upload a cookies file with <b>Site cookies</b>, then try again.</div>`);
+  if (!state.ai_ready) n.push(`<div class="notice">AI commentary is off until <b>ANTHROPIC_API_KEY</b> is added in Render. You can still type your own.</div>`);
+  if (!state.tts_ready) n.push(`<div class="notice">Voiceovers are off until <b>ELEVENLABS_API_KEY</b> is added in Render.</div>`);
+  if (state.videos.some(v => /log ?in|cookies|blocked/i.test(v.prep_error || "")) && !state.cookies)
+    n.push(`<div class="notice">A site wants this server to log in. Upload a cookies file with <b>Site cookies</b>, then export again.</div>`);
   $("#notices").innerHTML = n.join("");
-  $("#cookiesBtn").textContent = state.cookies ? "Site cookies: added ✓" : "Site cookies";
-  $("#allBtn").textContent = `Download all for Premiere (${state.videos.length})`;
+  $("#cookiesBtn").textContent = state.cookies ? "Site cookies ✓" : "Site cookies";
+  $("#voicePanel").style.display = state.tts_ready ? "" : "none";
+  fillStyles();
+  showChosen();
+  const done = state.videos.filter(v => (v.script || "").trim()).length, vo = state.videos.filter(v => v.vo_ready).length;
+  $("#exportBtn").textContent = `Export Premiere package (all ${state.videos.length} clips)`;
+  $("#counts").textContent = state.videos.length ? `${done} of ${state.videos.length} have commentary · ${vo} have voiceover ·` : "";
 
-  const list = $("#list");
-  if (!state.videos.length) { list.innerHTML = `<div class="empty">No videos yet. Paste a link above to start.</div>`; cards.clear(); return; }
-  list.querySelector(".empty")?.remove();
+  const grid = $("#grid");
+  if (!state.videos.length) { grid.innerHTML = `<div class="empty">No clips yet. Paste a link above to start.</div>`; cards.clear(); return; }
+  grid.querySelector(".empty")?.remove();
   const ids = new Set(state.videos.map(v => v.id));
   for (const [id, el] of cards) if (!ids.has(id)) { el.remove(); cards.delete(id); }
   state.videos.forEach((v, i) => {
     let el = cards.get(v.id);
     if (!el) { el = build(v); cards.set(v.id, el); }
-    if (list.children[i] !== el) list.insertBefore(el, list.children[i] || null);
+    if (grid.children[i] !== el) grid.insertBefore(el, grid.children[i] || null);
     patch(el, v, i);
   });
 }
@@ -110,140 +155,146 @@ function build(v) {
   const el = document.createElement("div");
   el.className = "card";
   el.innerHTML = `
-    <div class="head">
-      <input type="checkbox" class="pick" title="Tick to include when combining">
-      <div class="title"></div>
-      <button class="small up">↑</button><button class="small down">↓</button>
-      <button class="small del">Remove</button>
-    </div>
-    <div class="body">
-      <div><div class="pwrap"></div><div class="meta info"></div></div>
-      <div>
-        <div class="meta">Commentary, read right after this clip in the compilation. Type your own, or let AI write it. Keep it to 25–30 words, in English.</div>
-        <textarea class="script" placeholder="e.g. He really thought the watermelon would lose. Spoiler: the watermelon has never lost. Not once. Not in the history of watermelons."></textarea>
-        <div class="meta words"></div>
-        <div class="status sstatus"></div>
-        <div class="row">
-          <button class="small primary gen">Generate AI commentary</button>
-          <input type="text" class="ins" placeholder="Optional: style notes, e.g. more sarcastic, gentler, focus on the dog">
-        </div>
-        <div class="section">
-          <div class="row" style="margin-top:0">
-            <select class="voice small"></select>
-            <button class="small vo">Generate voiceover</button>
-            <span class="meta credits"></span>
-          </div>
-          <div class="status vstatus"></div>
-        </div>
-        <div class="section">
-          <button class="small pkg">Download Premiere package</button>
-          <a class="btn small vodl" style="display:none">Voiceover (.wav)</a>
-          <div class="status pstatus"></div>
-        </div>
-      </div>
-    </div>`;
+    <div class="chead"><span class="num"></span><span class="title"></span>
+      <button class="icon left" title="Move earlier">◀</button><button class="icon right" title="Move later">▶</button>
+      <button class="icon del" title="Remove">✕</button></div>
+    <div class="pwrap"></div>
+    <textarea class="script" placeholder="Commentary after this clip (25–30 words, English)…"></textarea>
+    <div class="row"><span class="meta wc"></span><span class="grow"></span>
+      <button class="small primary gen">AI write</button>
+      <button class="small vo">Voiceover</button></div>
+    <audio class="vplayer" controls preload="none" style="display:none"></audio>
+    <div class="status"></div>`;
   const ta = el.querySelector(".script");
-  let timer;
-  ta.oninput = () => { countWords(el); dirty.add(v.id); el.querySelector(".sstatus").innerHTML = `<span class="meta">Saving…</span>`; clearTimeout(timer); timer = setTimeout(() => saveScript(v.id, ta), 800); };
+  let t;
+  ta.oninput = () => { dirty.add(v.id); wc(el); clearTimeout(t); t = setTimeout(() => saveScript(v.id, ta), 700); };
   ta.onblur = () => { if (dirty.has(v.id)) saveScript(v.id, ta); };
   el.querySelector(".gen").onclick = () => genAI(v.id, el);
   el.querySelector(".vo").onclick = () => genVO(v.id, el);
-  el.querySelector(".pkg").onclick = () => downloadAll([v.id], el.querySelector(".pkg"), el.querySelector(".pstatus"));
-  el.querySelector(".del").onclick = async () => { if (confirm("Remove this video and its files?")) { await api(`/api/videos/${v.id}`, { method: "DELETE" }); refresh(); } };
-  el.querySelector(".up").onclick = () => move(v.id, -1);
-  el.querySelector(".down").onclick = () => move(v.id, 1);
+  el.querySelector(".del").onclick = async () => { if (confirm("Remove this clip?")) { await api(`/api/videos/${v.id}`, { method: "DELETE" }); refresh(); } };
+  el.querySelector(".left").onclick = () => move(v.id, -1);
+  el.querySelector(".right").onclick = () => move(v.id, 1);
   return el;
 }
 
+function wc(el) {
+  const n = words(el.querySelector(".script").value);
+  el.querySelector(".wc").innerHTML = n ? (n > 30 ? `<span class="err">${n} words</span>` : `${n} words`) : "";
+}
+
 function patch(el, v, i) {
-  el.querySelector(".title").textContent = `${i + 1}. ${v.title || v.url}`;
-  el.querySelector(".up").style.visibility = i > 0 ? "visible" : "hidden";
-  el.querySelector(".down").style.visibility = i < state.videos.length - 1 ? "visible" : "hidden";
-  // Player: the platform's own embed first; the downloaded file once we have it.
+  el.querySelector(".num").textContent = i + 1;
+  el.querySelector(".title").textContent = v.title || v.url;
+  el.querySelector(".title").title = v.title || v.url;
+  el.querySelector(".left").style.visibility = i > 0 ? "visible" : "hidden";
+  el.querySelector(".right").style.visibility = i < state.videos.length - 1 ? "visible" : "hidden";
   const pw = el.querySelector(".pwrap"), want = v.prepared ? "file" : (v.embed ? "embed" : "none");
   if (pw.dataset.mode !== want) {
     pw.dataset.mode = want;
     pw.innerHTML = want === "file" ? `<video class="player" controls playsinline preload="metadata" src="/api/videos/${v.id}/media"></video>`
-      : want === "embed" ? `<iframe class="player" src="${esc(v.embed)}" allow="autoplay; encrypted-media; fullscreen" allowfullscreen scrolling="no"></iframe>`
-      : `<div class="player" style="display:grid;place-items:center;color:#888">Preview not available</div>`;
+      : want === "embed" ? `<iframe class="player" src="${esc(v.embed)}" allow="autoplay; encrypted-media; fullscreen" allowfullscreen scrolling="no" loading="lazy"></iframe>`
+      : `<div class="player" style="display:grid;place-items:center;color:#888">No preview</div>`;
   }
-  el.querySelector(".info").innerHTML = `${esc(v.channel || "")}${v.duration ? " · " + fmt(v.duration) : ""} · <a href="${esc(v.url)}" target="_blank" rel="noopener" style="color:inherit">open original</a>`;
-
   const ta = el.querySelector(".script");
   if (!dirty.has(v.id) && document.activeElement !== ta && ta.value !== (v.script || "")) ta.value = v.script || "";
-  countWords(el);
-
-  const aiBusy = v.ai_status === "working" || v.ai_status === "writing";
+  wc(el);
+  const has = (v.script || "").trim(), aiBusy = ["working", "writing"].includes(v.ai_status), voBusy = v.vo_status === "working";
   const gen = el.querySelector(".gen");
   gen.disabled = aiBusy || !state.ai_ready;
-  gen.textContent = (v.script || "").trim() ? "Rewrite with AI" : "Generate AI commentary";
-  const ss = el.querySelector(".sstatus");
-  if (!dirty.has(v.id)) ss.innerHTML = v.ai_status === "working" ? spin(v.prepared ? "Starting…" : "Downloading the video so the AI can watch it…")
-    : v.ai_status === "writing" ? spin("AI is watching and writing…")
-    : v.ai_status === "error" ? `<span class="err">${esc(v.ai_error)}</span>` : "";
-
-  const sel = el.querySelector(".voice");
-  if (voiceList && sel.dataset.filled !== "1") {
-    sel.dataset.filled = "1";
-    const cur = v.voice_id || state.default_voice;
-    sel.innerHTML = voiceList.map(o => `<option value="${o.id}" ${o.id === cur ? "selected" : ""}>${esc(o.name)}</option>`).join("") || `<option value="">Default voice</option>`;
-  } else if (!voiceList && !sel.options.length) sel.innerHTML = `<option value="">Default voice</option>`;
-  const vo = el.querySelector(".vo"), voBusy = v.vo_status === "working";
-  vo.disabled = voBusy || !state.tts_ready || !(v.script || "").trim();
-  vo.textContent = v.vo_ready || v.vo_stale ? "Regenerate voiceover" : "Generate voiceover";
-  sel.disabled = !state.tts_ready;
-  el.querySelector(".credits").textContent = !state.tts_ready ? "Add ELEVENLABS_API_KEY in Render to turn this on."
-    : v.script_chars ? `about ${Math.ceil(v.script_chars / 2)} ElevenLabs credits (unchanged lines are reused free)` : "";
-  el.querySelector(".vstatus").innerHTML = voBusy ? spin(v.prepared ? "Making voiceover…" : "Downloading the video first…")
-    : v.vo_status === "error" ? `<span class="err">${esc(v.vo_error)}</span>`
-    : v.vo_stale ? `<span class="meta">The script changed since this voiceover. Regenerate to update it.</span>`
-    : v.vo_ready ? `<span class="good">Voiceover ready. It's included in the Premiere package.</span>` : "";
-  const dl = el.querySelector(".vodl");
-  dl.style.display = v.vo_ready ? "" : "none";
-  dl.href = `/api/videos/${v.id}/voiceover.wav`;
-  const ps = el.querySelector(".pstatus");
-  if (!ps.dataset.busy) ps.innerHTML = v.prep_status === "downloading" ? spin("Downloading…") : v.prep_status === "converting" ? spin("Converting for Premiere…")
-    : v.prep_status === "error" ? `<span class="err">Download failed: ${esc(v.prep_error)}</span>` : "";
-}
-
-function countWords(el) {
-  const n = el.querySelector(".script").value.trim().split(/\s+/).filter(Boolean).length;
-  el.querySelector(".words").innerHTML = n ? (n > 30 ? `<span class="err">${n} words. Aim for 25–30.</span>` : `${n} words`) : "";
+  gen.textContent = has ? "AI rewrite" : "AI write";
+  const vo = el.querySelector(".vo");
+  vo.disabled = voBusy || !state.tts_ready || !has;
+  vo.textContent = v.vo_ready || v.vo_stale ? "Redo voiceover" : "Voiceover";
+  vo.title = chosen ? `Read it with ${chosen.name}` : "Read it with the default voice";
+  const ap = el.querySelector(".vplayer");
+  ap.style.display = v.vo_ready ? "" : "none";
+  const src = v.vo_ready ? `/api/videos/${v.id}/voiceover.wav?h=${v.vo_hash}` : "";
+  if (ap.dataset.src !== src) { ap.dataset.src = src; if (src) ap.src = src; else ap.removeAttribute("src"); }
+  let st = "";
+  if (aiBusy) st = spin(v.prepared ? "AI is watching and writing…" : "Fetching the clip for the AI…");
+  else if (v.ai_status === "error") st = `<span class="err">${esc(v.ai_error)}</span>`;
+  if (voBusy) st += spin("Making voiceover…");
+  else if (v.vo_status === "error") st += `<span class="err">${esc(v.vo_error)}</span>`;
+  else if (v.vo_stale) st += `<span class="meta">Commentary, voice or style changed. Redo the voiceover to update it.</span>`;
+  else if (v.vo_ready) st += `<span class="meta">${esc(v.voice_name || "Voice")} · ${esc((state.styles || {})[v.vo_style] || "")}</span>`;
+  if (v.prep_status === "error") st += `<div class="err">Download failed: ${esc(v.prep_error)}</div>`;
+  el.querySelector(".status").innerHTML = st;
 }
 
 async function saveScript(id, ta) {
   const value = ta.value;
-  try {
-    await api(`/api/videos/${id}/script`, { method: "PUT", body: JSON.stringify({ script: value }) });
-    if (ta.value === value) dirty.delete(id);
-    const s = cards.get(id)?.querySelector(".sstatus"); if (s) s.innerHTML = `<span class="meta">Saved</span>`;
-  } catch (e) { msg("Couldn't save: " + e.message); }
+  try { await api(`/api/videos/${id}/script`, { method: "PUT", body: JSON.stringify({ script: value }) }); if (ta.value === value) dirty.delete(id); }
+  catch (e) { msg(`<span class="err">Couldn't save: ${esc(e.message)}</span>`); }
 }
 async function genAI(id, el) {
   const ta = el.querySelector(".script");
-  if (ta.value.trim() && !confirm("Replace your commentary with an AI version? Your text is used as a starting point.")) return;
+  if (ta.value.trim() && !confirm("Replace this commentary with an AI version? Your text is used as a starting point.")) return;
   if (dirty.has(id)) await saveScript(id, ta);
-  try { await api(`/api/videos/${id}/ai-script`, { method: "POST", body: JSON.stringify({ instructions: el.querySelector(".ins").value }) }); refresh(); }
-  catch (e) { msg(e.message); }
+  try { await api(`/api/videos/${id}/ai-script`, { method: "POST", body: JSON.stringify({ instructions: "" }) }); refresh(); }
+  catch (e) { msg(`<span class="err">${esc(e.message)}</span>`); }
 }
 async function genVO(id, el) {
   const ta = el.querySelector(".script");
   if (dirty.has(id)) await saveScript(id, ta);
-  try { await api(`/api/videos/${id}/voiceover`, { method: "POST", body: JSON.stringify({ voice_id: el.querySelector(".voice").value }) }); refresh(); }
-  catch (e) { msg(e.message); }
+  const body = { voice_id: chosen?.id || state.default_voice, voice_name: chosen?.name || "Default voice", style: $("#style").value || "natural" };
+  try { await api(`/api/videos/${id}/voiceover`, { method: "POST", body: JSON.stringify(body) }); refresh(); }
+  catch (e) { msg(`<span class="err">${esc(e.message)}</span>`); }
 }
 async function move(id, d) {
   const o = state.videos.map(v => v.id), i = o.indexOf(id); [o[i], o[i + d]] = [o[i + d], o[i]];
   await api("/api/order", { method: "PUT", body: JSON.stringify({ order: o }) }); refresh();
 }
-async function loadVoices() {
-  if (voiceList || !state.tts_ready || loadVoices.busy) return;
-  loadVoices.busy = true;
-  try { voiceList = (await (await api("/api/voices")).json()).voices; render(); }
-  catch (e) { msg("Couldn't load ElevenLabs voices: " + e.message); }
-  loadVoices.busy = false;
-}
 
+/* ---------- voices ---------- */
+function fillStyles() {
+  const sel = $("#style");
+  if (sel.options.length || !state.styles) return;
+  sel.innerHTML = Object.entries(state.styles).map(([k, l]) => `<option value="${k}">${esc(l)}</option>`).join("");
+  sel.value = localStorage.getItem(KEY + "-style") || "natural";
+  sel.onchange = () => localStorage.setItem(KEY + "-style", sel.value);
+}
+function showChosen() {
+  $("#curVoice").innerHTML = chosen
+    ? `<button class="small play" title="Hear this voice" onclick="preview('${esc(chosen.preview || "")}')">▶</button> <b style="color:var(--text)">${esc(chosen.name)}</b> ${esc(chosen.info || "")}`
+    : `Default voice (George). Open the list below to choose another.`;
+}
+function preview(url) {
+  if (!url) return msg("No preview for this voice.");
+  if (previewAudio.src === url && !previewAudio.paused) { previewAudio.pause(); return; }
+  previewAudio.src = url; previewAudio.play().catch(() => msg("Couldn't play the preview."));
+}
+async function loadVoices(more = false) {
+  const src = $("#vsrc").value, list = $("#voiceList");
+  if (!more) { lib.page = 0; list.innerHTML = ""; }
+  $("#vmsg").innerHTML = spin("Loading voices…");
+  try {
+    let data;
+    if (src === "mine") data = await (await api("/api/voices")).json();
+    else data = await (await api(`/api/voices/library?search=${encodeURIComponent($("#vsearch").value)}&gender=${$("#vgender").value}&page=${lib.page}`)).json();
+    for (const v of data.voices) {
+      const d = document.createElement("div");
+      d.className = "voice" + (chosen?.id === v.id ? " sel" : "");
+      d.innerHTML = `<button class="small play" title="Hear this voice">▶</button><div><div class="vn">${esc(v.name)}</div><div class="vi">${esc(v.info)}</div></div>`;
+      d.querySelector(".play").onclick = e => { e.stopPropagation(); preview(v.preview); };
+      d.onclick = () => {
+        chosen = v; localStorage.setItem(KEY, JSON.stringify(v));
+        list.querySelectorAll(".voice").forEach(x => x.classList.remove("sel")); d.classList.add("sel");
+        showChosen(); render();
+      };
+      list.appendChild(d);
+    }
+    $("#vmore").style.display = src === "library" && data.has_more ? "" : "none";
+    $("#vmsg").textContent = list.children.length ? (src === "library" ? "Library voices are added to your ElevenLabs account the first time you use one." : "") : "No voices found.";
+  } catch (e) { $("#vmsg").innerHTML = `<span class="err">${esc(e.message)}</span>`; }
+}
+$("#voiceBrowser").ontoggle = () => { if ($("#voiceBrowser").open && !$("#voiceList").children.length) loadVoices(); };
+$("#vsrc").onchange = () => loadVoices();
+$("#vgo").onclick = () => { $("#vsrc").value = "library"; loadVoices(); };
+$("#vsearch").onkeydown = e => { if (e.key === "Enter") { e.preventDefault(); $("#vsrc").value = "library"; loadVoices(); } };
+$("#vgender").onchange = () => { if ($("#vsrc").value === "library") loadVoices(); };
+$("#vmore").onclick = () => { lib.page++; loadVoices(true); };
+
+/* ---------- export (all clips together, at the end) ---------- */
 async function waitJob(job, onTick) {
   while (true) {
     await new Promise(r => setTimeout(r, 2500));
@@ -253,36 +304,27 @@ async function waitJob(job, onTick) {
     if (j.status === "done") return j;
   }
 }
-async function downloadAll(ids, btn, out) {
-  btn.disabled = true; out.dataset.busy = "1";
+async function runExport(path, btn, doneText) {
+  if (!state.videos.length) return msg("Add some clips first.");
+  const missing = state.videos.filter(v => !(v.script || "").trim()).length;
+  if (missing && !confirm(`${missing} clip(s) have no commentary yet. Export anyway?`)) return;
+  btn.disabled = true;
   try {
-    const { job } = await (await api("/api/download-all", { method: "POST", body: JSON.stringify({ ids }) })).json();
-    const j = await waitJob(job, j => { out.innerHTML = spin(`Getting videos ready: ${j.done} of ${j.total}${j.current ? " · " + esc(j.current) : ""}`); });
+    const { job } = await (await api(path, { method: "POST", body: JSON.stringify({ ids: [] }) })).json();
+    const j = await waitJob(job, j => msg(spin(j.done < j.total ? `Fetching clips: ${j.done} of ${j.total}${j.current ? " · " + esc(j.current) : ""}` : "Building the package…")));
     location.href = `/api/jobs/${job}/download`;
-    out.innerHTML = `<span class="good">Downloading your Premiere package.</span>` +
-      (j.failed.length ? ` <span class="err">${j.failed.length} video(s) couldn't be downloaded and were left out (see NOT_INCLUDED.txt).</span>` : "");
-  } catch (e) { out.innerHTML = `<span class="err">${esc(e.message)}</span>`; }
-  btn.disabled = false; delete out.dataset.busy; refresh();
+    msg(`<span class="good">${doneText}</span>` + (j.failed?.length ? ` <span class="err">${j.failed.length} clip(s) couldn't be downloaded and were left out (see NOT_INCLUDED.txt).</span>` : ""));
+  } catch (e) { msg(`<span class="err">${esc(e.message)}</span>`); }
+  btn.disabled = false; refresh();
 }
+$("#exportBtn").onclick = () => runExport("/api/download-all", $("#exportBtn"), "Your Premiere package is downloading.");
+$("#combineBtn").onclick = () => runExport("/api/combine", $("#combineBtn"), "Your combined video package is downloading.");
 
-$("#allBtn").onclick = () => downloadAll([], $("#allBtn"), $("#msg"));
-$("#combineBtn").onclick = async () => {
-  const ids = state.videos.map(v => v.id).filter(id => cards.get(id)?.querySelector(".pick").checked);
-  if (ids.length < 2) return msg("Tick at least two videos (the box next to each title) to combine them.");
-  const btn = $("#combineBtn"); btn.disabled = true;
-  try {
-    const { job } = await (await api("/api/combine", { method: "POST", body: JSON.stringify({ ids }) })).json();
-    await waitJob(job, j => { $("#msg").innerHTML = spin(j.done < j.total ? `Getting videos ready: ${j.done} of ${j.total}` : "Joining the videos…"); });
-    location.href = `/api/jobs/${job}/download`;
-    msg("Done. Your combined Premiere package is downloading.");
-  } catch (e) { msg("Combining failed: " + e.message); }
-  btn.disabled = false;
-};
 $("#addForm").onsubmit = async e => {
   e.preventDefault();
   const url = $("#url").value.trim(); if (!url) return;
-  try { await api("/api/videos", { method: "POST", body: JSON.stringify({ url }) }); $("#url").value = ""; msg(""); refresh(); }
-  catch (err) { msg(err.message); }
+  try { await api("/api/videos", { method: "POST", body: JSON.stringify({ url }) }); $("#url").value = ""; refresh(); }
+  catch (err) { msg(`<span class="err">${esc(err.message)}</span>`); }
 };
 $("#cookiesBtn").onclick = () => {
   if (state.cookies && confirm("Cookies are added. Press OK to remove them all, or Cancel to add cookies for another site.")) { api("/api/cookies", { method: "DELETE" }).then(refresh); return; }
@@ -293,13 +335,12 @@ $("#cookiesFile").onchange = async e => {
   const f = e.target.files[0]; if (!f) return;
   const fd = new FormData(); fd.append("file", f);
   const r = await fetch("/api/cookies", { method: "POST", body: fd });
-  msg(r.ok ? "Cookies added. Try again on anything that failed." : "That file didn't work. Make sure it's a cookies.txt export.");
+  msg(r.ok ? "Cookies added." : `<span class="err">That file didn't work. Make sure it's a cookies.txt export.</span>`);
   e.target.value = ""; refresh();
 };
 
 refresh();
-// Polling also keeps a free server awake while this page is open.
-setInterval(refresh, 4000);
+setInterval(refresh, 4000);   // also keeps a free server awake while this page is open
 </script>
 </body>
 </html>

@@ -405,7 +405,7 @@ def write_script(vid: str, extra: str = "") -> str:
 
 
 def vo_key(v: dict) -> str:
-    return hashlib.sha1(f"{v.get('voice_id')}|{(v.get('script') or '').strip()}".encode()).hexdigest()[:12]
+    return hashlib.sha1(f"{v.get('voice_id')}|{v.get('vo_style')}|{(v.get('script') or '').strip()}".encode()).hexdigest()[:12]
 
 
 def has_vo(v: dict) -> bool:
@@ -460,16 +460,24 @@ def ai_script_job(vid: str, extra: str):
         update(vid, ai_status="error", ai_error=str(e)[-700:])
 
 
-def voiceover_job(vid: str, voice_id: str):
+ADDED_VOICES = DATA / "added_voices.json"
+
+
+def voiceover_job(vid: str, voice_ref: str, voice_name: str, style: str):
     try:
         update(vid, vo_status="working", vo_error=None)
         v = get(vid)
         text = (v.get("script") or "").strip()
         if not text:
             raise RuntimeError("Write or generate a commentary first.")
+        with lock:
+            added = json.loads(ADDED_VOICES.read_text()) if ADDED_VOICES.exists() else {}
+        voice_id = voice.usable_voice_id(voice_ref, voice_name, added)
+        with lock:
+            ADDED_VOICES.write_text(json.dumps(added))
         with WORK:
-            _, dur = voice.build(text, VIDEOS / vid, voice_id)
-        update(vid, vo_status="ready", vo_hash=vo_key({**get(vid), "voice_id": voice_id}), vo_duration=dur)
+            _, dur = voice.build(text, VIDEOS / vid, voice_id, style)
+        update(vid, vo_status="ready", vo_hash=vo_key(get(vid)), vo_duration=dur)
     except Exception as e:  # noqa: BLE001
         update(vid, vo_status="error", vo_error=str(e)[-500:])
 
@@ -489,6 +497,8 @@ class ScriptReq(BaseModel):
 
 class VoiceReq(BaseModel):
     voice_id: str = ""
+    voice_name: str = ""
+    style: str = "natural"
 
 
 class Order(BaseModel):
@@ -502,7 +512,7 @@ class Ids(BaseModel):
 def public(v: dict) -> dict:
     d = {k: v.get(k) for k in ("id", "url", "embed", "title", "channel", "thumbnail", "duration",
                                 "script", "prepared", "prep_status", "prep_error", "ai_status", "ai_error",
-                                "vo_status", "vo_error", "voice_id")}
+                                "vo_status", "vo_error", "voice_id", "voice_name", "vo_style", "vo_hash")}
     d["vo_ready"] = has_vo(v)
     d["vo_stale"] = (VIDEOS / v["id"] / "voiceover.wav").exists() and not d["vo_ready"]
     d["script_chars"] = len((v.get("script") or "").strip())
@@ -515,7 +525,8 @@ def list_videos():
     db = load()
     return {"videos": [public(db["videos"][i]) for i in db["order"] if i in db["videos"]],
             "cookies": COOKIES.exists(), "ai_ready": bool(os.environ.get("ANTHROPIC_API_KEY")),
-            "tts_ready": bool(voice.key()), "default_voice": voice.DEFAULT_VOICE}
+            "tts_ready": bool(voice.key()), "default_voice": voice.DEFAULT_VOICE,
+            "styles": {k: s["label"] for k, s in voice.STYLES.items()}}
 
 
 @app.post("/api/videos")
@@ -567,6 +578,16 @@ def list_voices():
     return {"voices": VOICES}
 
 
+@app.get("/api/voices/library")
+def voice_library(search: str = "", gender: str = "", page: int = 0):
+    if not voice.key():
+        return {"voices": [], "has_more": False}
+    try:
+        return voice.library(search.strip()[:60], gender, max(0, min(page, 50)))
+    except Exception as e:  # noqa: BLE001
+        raise HTTPException(502, str(e)) from e
+
+
 @app.post("/api/videos/{vid}/voiceover")
 def make_voiceover(vid: str, body: VoiceReq, bg: BackgroundTasks):
     v = get(vid)
@@ -574,9 +595,10 @@ def make_voiceover(vid: str, body: VoiceReq, bg: BackgroundTasks):
         raise HTTPException(400, "Add ELEVENLABS_API_KEY in Render to make voiceovers.")
     if not (v.get("script") or "").strip():
         raise HTTPException(400, "Write or generate a script first.")
-    voice_id = re.sub(r"[^A-Za-z0-9]", "", body.voice_id) or voice.DEFAULT_VOICE
-    update(vid, vo_status="working", vo_error=None, voice_id=voice_id)
-    bg.add_task(voiceover_job, vid, voice_id)
+    voice_ref = re.sub(r"[^A-Za-z0-9:]", "", body.voice_id) or voice.DEFAULT_VOICE
+    style = body.style if body.style in voice.STYLES else "natural"
+    update(vid, vo_status="working", vo_error=None, voice_id=voice_ref, voice_name=body.voice_name[:60], vo_style=style)
+    bg.add_task(voiceover_job, vid, voice_ref, body.voice_name, style)
     return {"ok": True}
 
 
@@ -594,7 +616,7 @@ def voiceover_file(vid: str):
     v = get(vid)
     if not has_vo(v):
         raise HTTPException(404, "No up-to-date voiceover yet.")
-    return FileResponse(VIDEOS / vid / "voiceover.wav", filename=safe_name(v.get("title") or "video") + "_voiceover.wav")
+    return FileResponse(VIDEOS / vid / "voiceover.wav", media_type="audio/wav")
 
 
 @app.delete("/api/videos/{vid}")
@@ -709,17 +731,6 @@ def stream_zip(entries_iter):
     yield sink.drain()
 
 
-@app.get("/api/videos/{vid}/package")
-def package(vid: str):
-    v = get(vid)
-    if not v.get("prepared"):
-        raise HTTPException(400, "This video hasn't been downloaded yet.")
-    entries = package_entries(v) + [("READ_ME_FIRST.txt", premiere.README)]
-    name = safe_name(v.get("title") or "video") + "_premiere.zip"
-    return StreamingResponse(stream_zip(entries), media_type="application/zip",
-                             headers={"Content-Disposition": f'attachment; filename="{name}"'})
-
-
 JOBS: dict[str, dict] = {}
 
 
@@ -801,9 +812,10 @@ def job_download(job: str):
 
 @app.post("/api/combine")
 def combine(body: Ids, bg: BackgroundTasks):
-    ids = [i for i in body.ids if i in load()["videos"]]
+    db = load()
+    ids = [i for i in (body.ids or db["order"]) if i in db["videos"]]
     if len(ids) < 2:
-        raise HTTPException(400, "Tick at least two videos to combine.")
+        raise HTTPException(400, "Add at least two videos to combine.")
     job = new_job("combine", ids)
     bg.add_task(combine_job, job)
     return {"job": job}
@@ -812,14 +824,26 @@ def combine(body: Ids, bg: BackgroundTasks):
 def combine_job(job: str):
     j = JOBS[job]
     try:
+        ok = []
         for vid in j["ids"]:
-            j["current"] = get(vid).get("title") or ""
-            prepare(vid)
+            v = get(vid)
+            j["current"] = v.get("title") or ""
+            try:
+                prepare(vid)
+                ok.append(vid)
+            except Exception as e:  # noqa: BLE001
+                j["failed"].append({"title": v.get("title") or v["url"], "error": str(e)[-600:]})
             j["done"] += 1
+        if not ok:
+            raise RuntimeError("None of the clips could be downloaded.")
         j["current"] = "Joining the videos"
         with WORK:
-            vs = [get(i) for i in j["ids"]]
-            j.update(file=build_combined(vs), name="combined_premiere.zip", status="done")
+            out = build_combined([get(i) for i in ok])
+        if j["failed"]:
+            with zipfile.ZipFile(out, "a") as z:
+                z.writestr("NOT_INCLUDED.txt", "These clips could not be downloaded:\n\n" + "\n\n".join(
+                    f"- {f['title']}\n  {f['error']}" for f in j["failed"]))
+        j.update(file=out, name="combined_premiere.zip", status="done")
     except Exception as e:  # noqa: BLE001
         j.update(status="error", error=str(e)[-600:])
 
