@@ -1,5 +1,6 @@
 """YT downloader: add TikTok / Instagram Reels videos, get AI commentary scripts, export for Premiere Pro."""
 import base64
+import hashlib
 import json
 import os
 import re
@@ -8,13 +9,14 @@ import shutil
 import subprocess
 import threading
 import uuid
+import urllib.request
 import zipfile
 from pathlib import Path
+from urllib.parse import urlparse
 
 from fastapi import BackgroundTasks, FastAPI, File, HTTPException, Request, Response, UploadFile
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
-from starlette.background import BackgroundTask as BgTask
 from pydantic import BaseModel
 
 import premiere
@@ -92,7 +94,7 @@ def safe_name(s: str) -> str:
     return (s or "video")[:60]
 
 
-# ---------- processing pipeline ----------
+# ---------- helpers ----------
 def run(cmd: list[str]):
     r = subprocess.run(cmd, capture_output=True, text=True)
     if r.returncode != 0:
@@ -113,31 +115,137 @@ def probe(path: Path) -> dict:
     }
 
 
+def has_audio(p: Path) -> bool:
+    return "audio" in run(["ffprobe", "-v", "error", "-show_entries", "stream=codec_type", "-of", "csv=p=0", str(p)])
+
+
+def ydl_opts(**extra) -> dict:
+    opts = {"quiet": True, "noprogress": True, "noplaylist": True, **extra}
+    if COOKIES.exists():
+        opts["cookiefile"] = str(COOKIES)
+    return opts
+
+
+# ---------- links & embeds (adding a link is instant: nothing is downloaded yet) ----------
+def allowed_link(url: str) -> bool:
+    """Only TikTok videos and Instagram Reels are accepted."""
+    if not re.match(r"^https?://", url, re.I):
+        return False
+    u = urlparse(url)
+    host = (u.hostname or "").lower()
+    if host == "tiktok.com" or host.endswith(".tiktok.com"):
+        return True  # includes www., m., vm. and vt. short links
+    if host in ("instagram.com", "www.instagram.com", "m.instagram.com"):
+        return bool(re.match(r"^/(?:[\w.]+/)?(reel|reels|p|tv)/[\w-]+", u.path))
+    return False
+
+
+def resolve_short(url: str) -> str:
+    """vm.tiktok.com / vt.tiktok.com links redirect to the full video URL."""
+    host = (urlparse(url).hostname or "").lower()
+    if host in ("vm.tiktok.com", "vt.tiktok.com") or "/t/" in urlparse(url).path:
+        try:
+            req = urllib.request.Request(url, method="HEAD", headers={"User-Agent": "Mozilla/5.0"})
+            with urllib.request.urlopen(req, timeout=10) as r:
+                return r.geturl()
+        except Exception:  # noqa: BLE001
+            return url
+    return url
+
+
+def embed_url(url: str) -> str | None:
+    m = re.search(r"tiktok\.com/.*?/video/(\d+)", url)
+    if m:
+        return f"https://www.tiktok.com/embed/v2/{m.group(1)}"
+    m = re.search(r"instagram\.com/(?:[\w.]+/)?(reel|reels|p|tv)/([\w-]+)", url)
+    if m:
+        kind = "p" if m.group(1) == "p" else "reel"
+        return f"https://www.instagram.com/{kind}/{m.group(2)}/embed/"
+    return None
+
+
+def fetch_info(vid: str, url: str):
+    """Light metadata lookup (title, thumbnail, length). No download. Failure is fine."""
+    try:
+        import yt_dlp
+
+        with yt_dlp.YoutubeDL(ydl_opts()) as ydl:
+            info = ydl.extract_info(url, download=False)
+        fields = {"title": (info.get("title") or info.get("description") or "Untitled")[:120],
+                  "channel": info.get("uploader") or "", "thumbnail": info.get("thumbnail"),
+                  "description": info.get("description") or ""}
+        v = get(vid)
+        if info.get("duration") and not v.get("prepared"):
+            fields["duration"] = float(info["duration"])
+        if not v.get("embed") and info.get("webpage_url"):
+            fields["embed"] = embed_url(info["webpage_url"])
+        update(vid, **fields)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+# ---------- preparing a video (download + Premiere-friendly files). Only runs when needed. ----------
 def download(vid: str, url: str):
     import yt_dlp
 
     folder = VIDEOS / vid
     folder.mkdir(exist_ok=True)
-    opts = {
-        "outtmpl": str(folder / "source.%(ext)s"),
-        # Prefer up to 1080p (smaller side, so vertical videos stay sharp) and H.264/AAC, which Premiere handles best.
-        "format": "bv*+ba/b",
-        "format_sort": ["res:1080", "vcodec:h264", "acodec:aac", "ext:mp4:m4a"],
-        "merge_output_format": "mp4",
-        "writesubtitles": True,
-        "writeautomaticsub": True,
-        "subtitleslangs": ["en.*", "en"],
-        "subtitlesformat": "vtt",
-        "quiet": True,
-        "noprogress": True,
-        "noplaylist": True,
-    }
-    if COOKIES.exists():
-        opts["cookiefile"] = str(COOKIES)
+    for old in folder.glob("source.*"):
+        old.unlink()
+    opts = ydl_opts(
+        outtmpl=str(folder / "source.%(ext)s"),
+        # Up to 1080p (smaller side, so vertical videos stay sharp), preferring H.264/AAC for Premiere.
+        format="bv*+ba/b",
+        format_sort=["res:1080", "vcodec:h264", "acodec:aac", "ext:mp4:m4a"],
+        merge_output_format="mp4",
+        writesubtitles=True, writeautomaticsub=True, subtitleslangs=["en.*", "en"], subtitlesformat="vtt",
+    )
     with yt_dlp.YoutubeDL(opts) as ydl:
         info = ydl.extract_info(url, download=True)
     src = next(p for p in folder.glob("source.*") if p.suffix in (".mp4", ".mkv", ".webm", ".mov"))
     return info, src
+
+
+def prepare(vid: str):
+    """Download the video and make the Premiere files, once. Safe to call repeatedly."""
+    v = get(vid)
+    folder = VIDEOS / vid
+    final = folder / "video.mp4"
+    if v.get("prepared") and final.exists() and (folder / "audio.wav").exists():
+        return
+    with WORK:  # one heavy job at a time keeps memory low on the small free server
+        if get(vid).get("prepared") and final.exists():
+            return  # another action prepared it while we waited
+        update(vid, prep_status="downloading", prep_error=None)
+        try:
+            info, src = download(vid, v["url"])
+            codecs = run(["ffprobe", "-v", "error", "-show_entries", "stream=codec_name", "-of", "csv=p=0", str(src)])
+            if src.suffix == ".mp4" and "h264" in codecs and ("aac" in codecs or not has_audio(src)):
+                src.replace(final)
+            else:
+                update(vid, prep_status="converting")
+                run(["ffmpeg", "-y", "-loglevel", "error", "-i", str(src), *X264, "-c:a", "aac", "-b:a", "192k",
+                     "-movflags", "+faststart", str(final)])
+                src.unlink(missing_ok=True)
+            if has_audio(final):
+                run(["ffmpeg", "-y", "-loglevel", "error", "-i", str(final), "-vn", "-ac", "2", "-ar", "48000",
+                     "-c:a", "pcm_s16le", str(folder / "audio.wav")])
+            else:
+                run(["ffmpeg", "-y", "-loglevel", "error", "-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo",
+                     "-t", str(probe(final)["duration"]), "-c:a", "pcm_s16le", str(folder / "audio.wav")])
+            p = probe(final)
+            fields = dict(duration=p["duration"], width=p["width"], height=p["height"], fps=p["fps"],
+                          transcript=vtt_to_text(folder), prepared=True, prep_status="ready")
+            if info.get("title") and get(vid).get("title") in (None, "", v["url"]):
+                fields["title"] = info["title"][:120]
+            for k in ("thumbnail", "description"):
+                if info.get(k) and not get(vid).get(k):
+                    fields[k] = info[k]
+            update(vid, **fields)
+        except Exception as e:
+            msg = str(e)
+            update(vid, prep_status="error", prep_error=msg[-800:])
+            raise RuntimeError(msg) from e
 
 
 def vtt_to_text(folder: Path) -> str:
@@ -220,10 +328,13 @@ def write_script(vid: str, extra: str = ""):
 
     v = get(vid)
     folder = VIDEOS / vid
-    frames = sorted((folder / "frames").glob("*.jpg"))
-    times = v.get("frame_times", [])
+    with WORK:
+        pairs = extract_frames(folder / "video.mp4", v["duration"], folder)
     content = []
-    for t, f in zip(times, frames):
+    if v.get("script", "").strip():
+        extra = (extra + "\n" if extra else "") + (
+            "The editor already wrote this draft. Use it as a starting point and keep its best ideas:\n" + v["script"])
+    for t, f in pairs:
         content.append({"type": "text", "text": f"Frame at {t:.1f}s:"})
         content.append({"type": "image", "source": {"type": "base64", "media_type": "image/jpeg",
                                                      "data": base64.standard_b64encode(f.read_bytes()).decode()}})
@@ -268,46 +379,110 @@ def clean_segments(segs: list[dict], duration: float) -> list[dict]:
     return out
 
 
-def process(vid: str, url: str):
-    with WORK:
-        _process(vid, url)
 
 
-def _process(vid: str, url: str):
-    try:
-        update(vid, status="downloading", error=None)
-        info, src = download(vid, url)
-        folder = VIDEOS / vid
-        final = folder / "video.mp4"
-        p = probe(src)
-        # Make sure the file is H.264/AAC MP4 (Premiere-friendly). Re-encode only when needed.
-        codecs = run(["ffprobe", "-v", "error", "-show_entries", "stream=codec_name", "-of", "csv=p=0", str(src)])
-        if src.suffix == ".mp4" and "h264" in codecs and ("aac" in codecs or "audio" not in codecs):
-            src.replace(final)
+# ---------- script text <-> timed lines ----------
+# The script box is plain text. A line may start with a time like [0:05] to pin it; other lines are spread
+# out over the video in proportion to their length. So a hand-written paragraph works, and so does the AI's
+# timed version.
+TS = re.compile(r"^\s*\[(\d{1,2}):(\d{2}(?:\.\d+)?)\]\s*")
+
+
+def fmt_ts(sec: float) -> str:
+    sec = max(0.0, round(sec, 1))
+    m, s = divmod(sec, 60)
+    whole = abs(s - round(s)) < 0.05
+    return f"[{int(m)}:{int(round(s)):02d}]" if whole else f"[{int(m)}:{int(s):02d}.{int(round((s % 1) * 10)) % 10}]"
+
+
+def segments_to_text(segs: list[dict]) -> str:
+    return "\n".join(f"{fmt_ts(s['start'])} {s['text']}" for s in segs)
+
+
+def text_to_segments(text: str, duration: float | None) -> list[dict]:
+    items = []  # [start or None, text]
+    for raw in (text or "").splitlines():
+        line = raw.strip()
+        if not line:
+            continue
+        m = TS.match(line)
+        if m:
+            items.append([int(m.group(1)) * 60 + float(m.group(2)), line[m.end():].strip()])
         else:
-            update(vid, status="converting")
-            run(["ffmpeg", "-y", "-loglevel", "error", "-i", str(src), *X264, "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", str(final)])
-            src.unlink(missing_ok=True)
-        update(vid, status="extracting")
-        run(["ffmpeg", "-y", "-loglevel", "error", "-i", str(final), "-vn", "-ac", "2", "-ar", "48000",
-             "-c:a", "pcm_s16le", str(folder / "audio.wav")])
-        frames = extract_frames(final, p["duration"], folder)
-        update(vid, title=info.get("title") or "Untitled", channel=info.get("uploader") or "",
-               description=info.get("description") or "", thumbnail=info.get("thumbnail"),
-               duration=p["duration"], width=p["width"], height=p["height"], fps=p["fps"],
-               transcript=vtt_to_text(folder), frame_times=[t for t, _ in frames])
-        generate(vid)
-    except Exception as e:  # noqa: BLE001 - shown to the user in the UI
-        update(vid, status="error", error=str(e)[-800:])
+            # Split untimed paragraphs into sentences so captions stay short.
+            for sent in re.split(r"(?<=[.!?])\s+", line):
+                if sent.strip():
+                    items.append([None, sent.strip()])
+    items = [i for i in items if i[1]]
+    if not items:
+        return []
+    words = lambda t: max(len(t.split()), 1)  # noqa: E731
+    if not duration:
+        duration = sum(words(t) for _, t in items) / 2.5 + 1
+    if items[0][0] is None:
+        items[0][0] = 0.0
+    # Fill each run of untimed lines between pinned times, proportional to word count.
+    i = 0
+    while i < len(items):
+        j = i + 1
+        while j < len(items) and items[j][0] is None:
+            j += 1
+        t0 = min(items[i][0], duration)
+        t1 = items[j][0] if j < len(items) else duration
+        t1 = max(min(t1, duration), t0)
+        total = sum(words(items[k][1]) for k in range(i, j))
+        acc = t0
+        for k in range(i, j):
+            items[k][0] = acc
+            acc += (t1 - t0) * words(items[k][1]) / total
+        i = j
+    segs = []
+    for k, (start, t) in enumerate(items):
+        nxt = items[k + 1][0] if k + 1 < len(items) else duration
+        # A caption stays up while the line is spoken (about 2.5 words a second) plus a little, never past the next line.
+        end = min(nxt - 0.05, start + words(t) / 2.5 + 1.5)
+        segs.append({"start": start, "end": max(end, start + 0.3), "text": t})
+    return clean_segments(segs, duration)
 
 
-def generate(vid: str, extra: str = ""):
+def seg_hash(segs) -> str:
+    return hashlib.sha1(json.dumps(segs or [], sort_keys=True).encode()).hexdigest()[:12]
+
+
+def segments_of(v: dict) -> list[dict]:
+    return text_to_segments(v.get("script") or "", v.get("duration"))
+
+
+def has_vo(v: dict) -> bool:
+    """A voiceover exists and still matches the current script."""
+    return (VIDEOS / v["id"] / "voiceover.wav").exists() and v.get("vo_hash") == seg_hash(segments_of(v))
+
+
+# ---------- background actions (all on demand) ----------
+def ai_script_job(vid: str, extra: str):
     try:
-        update(vid, status="writing", error=None)
+        update(vid, ai_status="working", ai_error=None)
+        prepare(vid)
+        update(vid, ai_status="writing")
         headline, segs = write_script(vid, extra)
-        update(vid, status="ready", headline=headline, segments=segs)
+        update(vid, ai_status="done", headline=headline, script=segments_to_text(segs))
     except Exception as e:  # noqa: BLE001
-        update(vid, status="error", error=f"Script writing failed: {str(e)[-700:]}")
+        update(vid, ai_status="error", ai_error=str(e)[-700:])
+
+
+def voiceover_job(vid: str, voice_id: str):
+    try:
+        update(vid, vo_status="working", vo_error=None)
+        prepare(vid)
+        v = get(vid)
+        segs = segments_of(v)
+        if not segs:
+            raise RuntimeError("Write or generate a script first.")
+        with WORK:
+            voice.build(segs, v["duration"], VIDEOS / vid, voice_id)
+        update(vid, vo_status="ready", vo_hash=seg_hash(segs))
+    except Exception as e:  # noqa: BLE001
+        update(vid, vo_status="error", vo_error=str(e)[-500:])
 
 
 # ---------- API ----------
@@ -315,54 +490,34 @@ class AddVideo(BaseModel):
     url: str
 
 
-class Regenerate(BaseModel):
+class AIReq(BaseModel):
     instructions: str = ""
 
 
-class Segments(BaseModel):
-    headline: str = ""
-    segments: list[dict]
+class ScriptReq(BaseModel):
+    script: str
+
+
+class VoiceReq(BaseModel):
+    voice_id: str = ""
 
 
 class Order(BaseModel):
     order: list[str]
 
 
-class Combine(BaseModel):
-    ids: list[str]
-
-
-def seg_hash(segs) -> str:
-    import hashlib
-    return hashlib.sha1(json.dumps(segs or [], sort_keys=True).encode()).hexdigest()[:12]
-
-
-def has_vo(v: dict) -> bool:
-    """A voiceover exists and still matches the current script."""
-    return (VIDEOS / v["id"] / "voiceover.wav").exists() and v.get("vo_hash") == seg_hash(v.get("segments"))
+class Ids(BaseModel):
+    ids: list[str] = []
 
 
 def public(v: dict) -> dict:
-    d = {k: v.get(k) for k in ("id", "url", "status", "error", "title", "channel", "thumbnail", "duration",
-                                "headline", "segments", "width", "height", "fps", "vo_status", "vo_error", "voice_id")}
+    d = {k: v.get(k) for k in ("id", "url", "embed", "title", "channel", "thumbnail", "duration", "headline",
+                                "script", "prepared", "prep_status", "prep_error", "ai_status", "ai_error",
+                                "vo_status", "vo_error", "voice_id")}
     d["vo_ready"] = has_vo(v)
     d["vo_stale"] = (VIDEOS / v["id"] / "voiceover.wav").exists() and not d["vo_ready"]
+    d["script_chars"] = sum(len(s["text"]) for s in segments_of(v))
     return d
-
-
-def allowed_link(url: str) -> bool:
-    """Only TikTok videos and Instagram Reels are accepted."""
-    from urllib.parse import urlparse
-
-    if not re.match(r"^https?://", url, re.I):
-        return False
-    u = urlparse(url)
-    host = (u.hostname or "").lower()
-    if host == "tiktok.com" or host.endswith(".tiktok.com"):
-        return True  # includes www., m., vm. and vt. short links
-    if host in ("instagram.com", "www.instagram.com", "m.instagram.com"):
-        return bool(re.match(r"^/(?:[\w.]+/)?(reel|reels|p|tv)/[\w-]+", u.path))
-    return False
 
 
 @app.get("/api/videos")
@@ -371,6 +526,40 @@ def list_videos():
     return {"videos": [public(db["videos"][i]) for i in db["order"] if i in db["videos"]],
             "cookies": COOKIES.exists(), "ai_ready": bool(os.environ.get("ANTHROPIC_API_KEY")),
             "tts_ready": bool(voice.key()), "default_voice": voice.DEFAULT_VOICE}
+
+
+@app.post("/api/videos")
+def add_video(body: AddVideo, bg: BackgroundTasks):
+    url = body.url.strip()
+    if not allowed_link(url):
+        raise HTTPException(400, "Only TikTok and Instagram Reels links are supported. "
+                                 "Paste a link like https://www.tiktok.com/@user/video/... or https://www.instagram.com/reel/...")
+    url = resolve_short(url)
+    vid = uuid.uuid4().hex[:10]
+    with lock:
+        db = load()
+        db["videos"][vid] = {"id": vid, "url": url, "embed": embed_url(url), "title": url, "script": ""}
+        db["order"].append(vid)
+        save(db)
+    bg.add_task(fetch_info, vid, url)
+    return public(get(vid))
+
+
+@app.put("/api/videos/{vid}/script")
+def save_script(vid: str, body: ScriptReq):
+    get(vid)
+    update(vid, script=body.script)
+    return public(get(vid))
+
+
+@app.post("/api/videos/{vid}/ai-script")
+def ai_script(vid: str, body: AIReq, bg: BackgroundTasks):
+    get(vid)
+    if not os.environ.get("ANTHROPIC_API_KEY"):
+        raise HTTPException(400, "Add ANTHROPIC_API_KEY in Render to use AI scripts.")
+    update(vid, ai_status="working", ai_error=None)
+    bg.add_task(ai_script_job, vid, body.instructions.strip())
+    return {"ok": True}
 
 
 VOICES: list = []
@@ -388,73 +577,34 @@ def list_voices():
     return {"voices": VOICES}
 
 
-class VoiceReq(BaseModel):
-    voice_id: str = ""
-
-
 @app.post("/api/videos/{vid}/voiceover")
 def make_voiceover(vid: str, body: VoiceReq, bg: BackgroundTasks):
-    ready(vid)
+    v = get(vid)
     if not voice.key():
         raise HTTPException(400, "Add ELEVENLABS_API_KEY in Render to make voiceovers.")
-    vid_voice = re.sub(r"[^A-Za-z0-9]", "", body.voice_id) or voice.DEFAULT_VOICE
-    update(vid, vo_status="working", vo_error=None, voice_id=vid_voice)
-    bg.add_task(voiceover_job, vid, vid_voice)
+    if not (v.get("script") or "").strip():
+        raise HTTPException(400, "Write or generate a script first.")
+    voice_id = re.sub(r"[^A-Za-z0-9]", "", body.voice_id) or voice.DEFAULT_VOICE
+    update(vid, vo_status="working", vo_error=None, voice_id=voice_id)
+    bg.add_task(voiceover_job, vid, voice_id)
     return {"ok": True}
 
 
-def voiceover_job(vid: str, voice_id: str):
-    try:
-        v = get(vid)
-        segs = v["segments"]
-        with WORK:
-            voice.build(segs, v["duration"], VIDEOS / vid, voice_id)
-        update(vid, vo_status="ready", vo_hash=seg_hash(segs))
-    except Exception as e:  # noqa: BLE001
-        update(vid, vo_status="error", vo_error=str(e)[-500:])
+@app.get("/api/videos/{vid}/media")
+def media(vid: str):
+    """The downloaded video, for the on-page player once it's been prepared."""
+    p = VIDEOS / vid / "video.mp4"
+    if not p.exists():
+        raise HTTPException(404)
+    return FileResponse(p, media_type="video/mp4")
 
 
-@app.post("/api/videos")
-def add_video(body: AddVideo, bg: BackgroundTasks):
-    url = body.url.strip()
-    if not allowed_link(url):
-        raise HTTPException(400, "Only TikTok and Instagram Reels links are supported. "
-                                 "Paste a link like https://www.tiktok.com/@user/video/... or https://www.instagram.com/reel/...")
-    vid = uuid.uuid4().hex[:10]
-    with lock:
-        db = load()
-        db["videos"][vid] = {"id": vid, "url": url, "status": "queued", "title": url}
-        db["order"].append(vid)
-        save(db)
-    bg.add_task(process, vid, url)
-    return public(get(vid))
-
-
-@app.post("/api/videos/{vid}/retry")
-def retry(vid: str, bg: BackgroundTasks):
+@app.get("/api/videos/{vid}/voiceover.wav")
+def voiceover_file(vid: str):
     v = get(vid)
-    if (VIDEOS / vid / "video.mp4").exists() and v.get("duration"):
-        bg.add_task(generate, vid)
-    else:
-        bg.add_task(process, vid, v["url"])
-    update(vid, status="queued", error=None)
-    return {"ok": True}
-
-
-@app.post("/api/videos/{vid}/regenerate")
-def regenerate(vid: str, body: Regenerate, bg: BackgroundTasks):
-    get(vid)
-    update(vid, status="queued", error=None)
-    bg.add_task(generate, vid, body.instructions.strip())
-    return {"ok": True}
-
-
-@app.put("/api/videos/{vid}/script")
-def edit_script(vid: str, body: Segments):
-    v = get(vid)
-    segs = clean_segments(body.segments, v.get("duration") or 1e9)
-    update(vid, segments=segs, headline=body.headline or v.get("headline"))
-    return public(get(vid))
+    if not has_vo(v):
+        raise HTTPException(404, "No up-to-date voiceover yet.")
+    return FileResponse(VIDEOS / vid / "voiceover.wav", filename=safe_name(v.get("title") or "video") + "_voiceover.wav")
 
 
 @app.delete("/api/videos/{vid}")
@@ -502,81 +652,114 @@ def delete_cookies():
     return {"ok": True}
 
 
-def ready(vid: str) -> dict:
+# ---------- exports ----------
+class _Sink:
+    """Write-only buffer so a zip can be streamed to the browser without building it on disk first."""
+
+    def __init__(self):
+        self.parts: list[bytes] = []
+
+    def write(self, b):
+        self.parts.append(bytes(b))
+        return len(b)
+
+    def flush(self):
+        pass
+
+    def drain(self) -> bytes:
+        out, self.parts = b"".join(self.parts), []
+        return out
+
+
+def package_entries(v: dict, prefix: str = "") -> list[tuple[str, Path | str]]:
+    """Files for one video's Premiere package: (path in zip, file on disk or text)."""
+    folder = VIDEOS / v["id"]
+    n = safe_name(v.get("title") or "video")
+    segs = segments_of(v)
+    vv = {**v, "segments": segs}
+    e: list[tuple[str, Path | str]] = [(f"{prefix}Media/{n}.mp4", folder / "video.mp4"),
+                                       (f"{prefix}Media/{n}.wav", folder / "audio.wav")]
+    vo = None
+    if has_vo(v):
+        vo = f"{n}_voiceover.wav"
+        e.append((f"{prefix}Media/{vo}", folder / "voiceover.wav"))
+    if segs:
+        e.append((f"{prefix}Captions/{n}_commentary.srt", premiere.srt(segs)))
+        e.append((f"{prefix}Scripts/{n}_commentary.txt", premiere.plain(vv)))
+    e.append((f"{prefix}{n}_timeline.xml", premiere.xmeml(n, [(vv, f"{n}.mp4", f"{n}.wav", vo)])))
+    return e
+
+
+def stream_zip(entries_iter):
+    """entries_iter yields (path in zip, Path or str). Streams a stored (uncompressed) zip."""
+    sink = _Sink()
+    with zipfile.ZipFile(sink, "w", zipfile.ZIP_STORED, allowZip64=True) as z:
+        for arc, src in entries_iter:
+            if isinstance(src, Path):
+                with open(src, "rb") as fh, z.open(arc, "w", force_zip64=True) as out:
+                    while chunk := fh.read(1 << 20):
+                        out.write(chunk)
+                        yield sink.drain()
+            else:
+                z.writestr(arc, src)
+            yield sink.drain()
+    yield sink.drain()
+
+
+@app.get("/api/videos/{vid}/package")
+def package(vid: str):
     v = get(vid)
-    if v.get("status") != "ready":
-        raise HTTPException(400, f"'{v.get('title')}' isn't ready yet.")
-    return v
-
-
-@app.get("/api/videos/{vid}/file/{kind}")
-def file(vid: str, kind: str):
-    v = ready(vid)
-    folder = VIDEOS / vid
-    name = safe_name(v["title"])
-    if kind == "video":
-        return FileResponse(folder / "video.mp4", filename=f"{name}.mp4")
-    if kind == "audio":
-        return FileResponse(folder / "audio.wav", filename=f"{name}.wav")
-    if kind == "voiceover":
-        if not has_vo(v):
-            raise HTTPException(400, "Make the voiceover first (or remake it after editing the script).")
-        return FileResponse(folder / "voiceover.wav", filename=f"{name}_voiceover.wav")
-    if kind == "srt":
-        p = folder / "script.srt"
-        p.write_text(premiere.srt(v["segments"]), encoding="utf-8")
-        return FileResponse(p, filename=f"{name}_commentary.srt")
-    if kind == "txt":
-        p = folder / "script.txt"
-        p.write_text(premiere.plain(v), encoding="utf-8")
-        return FileResponse(p, filename=f"{name}_commentary.txt")
-    if kind == "zip":
-        z = export_zip([v], f"{name}_premiere")
-        return FileResponse(z, filename=f"{name}_premiere.zip", background=BgTask(z.unlink, missing_ok=True))
-    raise HTTPException(404)
-
-
-def export_zip(vs: list[dict], base: str) -> Path:
-    out = EXPORTS / f"{uuid.uuid4().hex[:8]}_{base}.zip"
-    with zipfile.ZipFile(out, "w", zipfile.ZIP_STORED) as z:
-        items = []
-        for i, v in enumerate(vs, 1):
-            folder = VIDEOS / v["id"]
-            n = f"{i:02d}_{safe_name(v['title'])}" if len(vs) > 1 else safe_name(v["title"])
-            z.write(folder / "video.mp4", f"Media/{n}.mp4")
-            z.write(folder / "audio.wav", f"Media/{n}.wav")
-            z.writestr(f"Captions/{n}_commentary.srt", premiere.srt(v["segments"]))
-            z.writestr(f"Scripts/{n}_commentary.txt", premiere.plain(v))
-            vo = None
-            if has_vo(v):
-                vo = f"{n}_voiceover.wav"
-                z.write(folder / "voiceover.wav", f"Media/{vo}")
-            items.append((v, f"{n}.mp4", f"{n}.wav", vo))
-        z.writestr(f"{base}_timeline.xml", premiere.xmeml(base, items))
-        z.writestr("READ_ME_FIRST.txt", premiere.README)
-    return out
+    if not v.get("prepared"):
+        raise HTTPException(400, "This video hasn't been downloaded yet.")
+    entries = package_entries(v) + [("READ_ME_FIRST.txt", premiere.README)]
+    name = safe_name(v.get("title") or "video") + "_premiere.zip"
+    return StreamingResponse(stream_zip(entries), media_type="application/zip",
+                             headers={"Content-Disposition": f'attachment; filename="{name}"'})
 
 
 JOBS: dict[str, dict] = {}
 
 
-@app.post("/api/combine")
-def combine(body: Combine, bg: BackgroundTasks):
-    vs = [ready(i) for i in body.ids]
-    if not vs:
-        raise HTTPException(400, "Pick at least one video.")
+def new_job(kind: str, ids: list[str]) -> str:
     job = uuid.uuid4().hex[:10]
-    JOBS[job] = {"status": "working", "error": None, "file": None, "name": None}
-    bg.add_task(combine_job, job, vs)
-    return {"job": job}
+    JOBS[job] = {"kind": kind, "ids": ids, "status": "working", "done": 0, "total": len(ids),
+                 "current": "", "failed": [], "error": None, "file": None, "name": None}
+    return job
 
 
 @app.get("/api/jobs/{job}")
 def job_status(job: str):
     j = JOBS.get(job)
     if not j:
-        raise HTTPException(404, "This job is gone (the server may have restarted). Please combine again.")
-    return {"status": j["status"], "error": j["error"]}
+        raise HTTPException(404, "This job is gone (the server may have restarted). Please start again.")
+    return {k: j[k] for k in ("status", "done", "total", "current", "failed", "error")}
+
+
+@app.post("/api/download-all")
+def download_all(body: Ids, bg: BackgroundTasks):
+    db = load()
+    ids = [i for i in (body.ids or db["order"]) if i in db["videos"]]
+    if not ids:
+        raise HTTPException(400, "Add some videos first.")
+    job = new_job("all", ids)
+    bg.add_task(prepare_all_job, job)
+    return {"job": job}
+
+
+def prepare_all_job(job: str):
+    """Download any videos not downloaded yet, one by one, so the final zip can stream straight out."""
+    j = JOBS[job]
+    for vid in j["ids"]:
+        v = get(vid)
+        j["current"] = v.get("title") or v["url"]
+        try:
+            prepare(vid)
+        except Exception as e:  # noqa: BLE001
+            j["failed"].append({"title": v.get("title") or v["url"], "error": str(e)[-300:]})
+        j["done"] += 1
+    j["status"] = "done" if len(j["failed"]) < len(j["ids"]) else "error"
+    if j["status"] == "error":
+        j["error"] = "None of the videos could be downloaded."
 
 
 @app.get("/api/jobs/{job}/download")
@@ -584,20 +767,50 @@ def job_download(job: str):
     j = JOBS.get(job)
     if not j or j["status"] != "done":
         raise HTTPException(404, "Not ready")
-    return FileResponse(j["file"], filename=j["name"])
+    if j["kind"] == "combine":
+        return FileResponse(j["file"], filename=j["name"])
+
+    def entries():
+        db = load()
+        k = 0
+        for vid in j["ids"]:
+            v = db["videos"].get(vid)
+            if not v or not v.get("prepared"):
+                continue
+            k += 1
+            yield from package_entries(v, f"{k:02d}_{safe_name(v.get('title') or 'video')}/")
+        yield "READ_ME_FIRST.txt", premiere.README_ALL
+        if j["failed"]:
+            yield "NOT_INCLUDED.txt", "These videos could not be downloaded:\n\n" + "\n\n".join(
+                f"- {f['title']}\n  {f['error']}" for f in j["failed"])
+
+    return StreamingResponse(stream_zip(entries()), media_type="application/zip",
+                             headers={"Content-Disposition": 'attachment; filename="all_videos_premiere.zip"'})
 
 
-def combine_job(job: str, vs: list[dict]):
-    with WORK:  # one heavy ffmpeg job at a time keeps memory low on small servers
-        try:
-            if len(vs) == 1:
-                v = vs[0]
-                name = safe_name(v["title"]) + "_premiere"
-                JOBS[job].update(file=export_zip([v], name), name=name + ".zip", status="done")
-                return
-            JOBS[job].update(file=build_combined(vs), name="combined_premiere.zip", status="done")
-        except Exception as e:  # noqa: BLE001
-            JOBS[job].update(status="error", error=str(e)[-600:])
+@app.post("/api/combine")
+def combine(body: Ids, bg: BackgroundTasks):
+    ids = [i for i in body.ids if i in load()["videos"]]
+    if len(ids) < 2:
+        raise HTTPException(400, "Tick at least two videos to combine.")
+    job = new_job("combine", ids)
+    bg.add_task(combine_job, job)
+    return {"job": job}
+
+
+def combine_job(job: str):
+    j = JOBS[job]
+    try:
+        for vid in j["ids"]:
+            j["current"] = get(vid).get("title") or ""
+            prepare(vid)
+            j["done"] += 1
+        j["current"] = "Joining the videos"
+        with WORK:
+            vs = [{**get(i), "segments": segments_of(get(i))} for i in j["ids"]]
+            j.update(file=build_combined(vs), name="combined_premiere.zip", status="done")
+    except Exception as e:  # noqa: BLE001
+        j.update(status="error", error=str(e)[-600:])
 
 
 def build_combined(vs: list[dict]) -> Path:
@@ -665,23 +878,18 @@ def build_combined(vs: list[dict]) -> Path:
         shutil.rmtree(work, ignore_errors=True)
 
 
-def has_audio(p: Path) -> bool:
-    return "audio" in run(["ffprobe", "-v", "error", "-show_entries", "stream=codec_type", "-of", "csv=p=0", str(p)])
-
-
 @app.get("/healthz")
 def healthz():
     return {"ok": True}
 
 
-# Mark anything that was mid-processing when the server restarted as failed, so it can be retried.
+# Anything that was mid-way when the server restarted is marked so it can be retried.
 with lock:
     _db = load()
     for _v in _db["videos"].values():
-        if _v.get("status") not in ("ready", "error"):
-            _v["status"], _v["error"] = "error", "The server restarted while this was processing. Press Retry."
-        if _v.get("vo_status") == "working":
-            _v["vo_status"], _v["vo_error"] = "error", "The server restarted. Make the voiceover again."
+        for _k, _ek in (("prep_status", "prep_error"), ("ai_status", "ai_error"), ("vo_status", "vo_error")):
+            if _v.get(_k) not in (None, "ready", "done", "error"):
+                _v[_k], _v[_ek] = "error", "The server restarted while this was running. Please try again."
     save(_db)
 
 app.mount("/", StaticFiles(directory=Path(__file__).parent / "static", html=True), name="static")

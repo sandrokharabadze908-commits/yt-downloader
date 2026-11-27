@@ -119,3 +119,17 @@ def xmeml(name: str, items: list[tuple]) -> str:
   </sequence>
 </xmeml>
 """
+
+README_ALL = """YT downloader - Premiere Pro export (all videos)
+================================================
+
+Each numbered folder is one video, with the same layout:
+  Media/     The video (.mp4), its original audio (.wav) and, if you made one, the AI voiceover (*_voiceover.wav).
+  Captions/  The script as timed SRT captions (only if the video has a script).
+  Scripts/   The script as plain text with timestamps.
+  *_timeline.xml  A ready-made sequence: video on V1, original audio on A1, voiceover on A2.
+
+In Premiere: unzip everything, then File > Import the *_timeline.xml of each video you want.
+If Premiere asks where the media is, point it at that video's Media folder.
+Import the .srt from Captions/ and drag it onto the sequence for captions.
+"""

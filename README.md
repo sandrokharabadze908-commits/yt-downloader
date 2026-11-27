@@ -3,8 +3,14 @@
 A web app for making commentary videos from TikTok videos and Instagram Reels.
 
 1. Paste TikTok or Instagram Reels links one by one. Other links (including YouTube) are rejected.
-2. The app downloads each video, and Claude watches it (frames + transcript) and writes an entertaining, timed commentary script.
-3. Download a Premiere Pro package per video (video MP4, audio WAV, SRT captions, plain-text script, and an XML timeline), or tick several videos and combine them into one file.
+   Adding a link only shows the video on the page (the platform's own player). Nothing is downloaded yet.
+2. Under each video, type your own commentary script, or press **Generate AI script** and Claude watches the
+   video (frames + transcript) and writes an entertaining, timed one. Start a line with `[0:05]` to pin its time;
+   untimed lines are spread across the video.
+3. Press **Generate voiceover** (ElevenLabs, optional) when you want it. Nothing is voiced automatically.
+4. When you're done, press **Download all for Premiere**. The app downloads any videos it doesn't have yet, one
+   by one, then streams a single zip with one folder per video: MP4, WAV audio, voiceover WAV, SRT captions,
+   text script and a Premiere timeline XML. You can also tick videos and combine them into one.
 
 Use it only for videos you own or have permission to use.
 
