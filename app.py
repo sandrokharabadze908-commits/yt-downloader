@@ -528,7 +528,7 @@ def write_script(vid: str, extra: str = "") -> str:
 
 
 def vo_key(v: dict) -> str:
-    return hashlib.sha1(f"{v.get('voice_id')}|{v.get('vo_style')}|{(v.get('script') or '').strip()}".encode()).hexdigest()[:12]
+    return hashlib.sha1(f"{v.get('voice_id')}|{v.get('vo_style')}|{v.get('vo_quality')}|{(v.get('script') or '').strip()}".encode()).hexdigest()[:12]
 
 
 def has_vo(v: dict) -> bool:
@@ -595,20 +595,25 @@ def ai_script_job(vid: str, extra: str):
 ADDED_VOICES = DATA / "added_voices.json"
 
 
-def voiceover_job(vid: str, voice_ref: str, voice_name: str, style: str):
+def resolve_voice(voice_ref: str, voice_name: str) -> str:
+    with lock:
+        added = json.loads(ADDED_VOICES.read_text()) if ADDED_VOICES.exists() else {}
+    voice_id = voice.usable_voice_id(voice_ref, voice_name, added)
+    with lock:
+        ADDED_VOICES.write_text(json.dumps(added))
+    return voice_id
+
+
+def voiceover_job(vid: str, voice_ref: str, voice_name: str, style: str, quality: str = "match"):
     try:
         update(vid, vo_status="working", vo_error=None)
         v = get(vid)
         text = (v.get("script") or "").strip()
         if not text:
             raise RuntimeError("Write or generate a commentary first.")
-        with lock:
-            added = json.loads(ADDED_VOICES.read_text()) if ADDED_VOICES.exists() else {}
-        voice_id = voice.usable_voice_id(voice_ref, voice_name, added)
-        with lock:
-            ADDED_VOICES.write_text(json.dumps(added))
+        voice_id = resolve_voice(voice_ref, voice_name)
         with WORK:
-            _, dur = voice.build(text, VIDEOS / vid, voice_id, style)
+            _, dur = voice.build(text, VIDEOS / vid, voice_id, style, quality)
         update(vid, vo_status="ready", vo_hash=vo_key(get(vid)), vo_duration=dur)
     except Exception as e:  # noqa: BLE001
         update(vid, vo_status="error", vo_error=str(e)[-500:])
@@ -630,7 +635,12 @@ class ScriptReq(BaseModel):
 class VoiceReq(BaseModel):
     voice_id: str = ""
     voice_name: str = ""
-    style: str = "natural"
+    style: str = "sample"
+    quality: str = "match"
+
+
+class VoiceTest(VoiceReq):
+    text: str = ""
 
 
 class Order(BaseModel):
@@ -644,7 +654,7 @@ class Ids(BaseModel):
 def public(v: dict) -> dict:
     d = {k: v.get(k) for k in ("id", "url", "embed", "title", "channel", "thumbnail", "duration",
                                 "script", "prepared", "prep_status", "prep_error", "ai_status", "ai_error",
-                                "vo_status", "vo_error", "voice_id", "voice_name", "vo_style", "vo_hash")}
+                                "vo_status", "vo_error", "voice_id", "voice_name", "vo_style", "vo_quality", "vo_hash")}
     d["vo_ready"] = has_vo(v)
     d["vo_stale"] = (VIDEOS / v["id"] / "voiceover.wav").exists() and not d["vo_ready"]
     d["script_chars"] = len((v.get("script") or "").strip())
@@ -658,7 +668,8 @@ def list_videos():
     return {"videos": [public(db["videos"][i]) for i in db["order"] if i in db["videos"]],
             "cookies": COOKIES.exists(), "ai_ready": bool(os.environ.get("ANTHROPIC_API_KEY")),
             "tts_ready": bool(voice.key()), "default_voice": voice.DEFAULT_VOICE,
-            "styles": {k: s["label"] for k, s in voice.STYLES.items()}}
+            "styles": {k: s["label"] for k, s in voice.STYLES.items()},
+            "qualities": {k: q["label"] for k, q in voice.QUALITIES.items()}}
 
 
 @app.post("/api/videos")
@@ -728,9 +739,43 @@ def make_voiceover(vid: str, body: VoiceReq, bg: BackgroundTasks):
     if not (v.get("script") or "").strip():
         raise HTTPException(400, "Write or generate a script first.")
     voice_ref = re.sub(r"[^A-Za-z0-9:]", "", body.voice_id) or voice.DEFAULT_VOICE
-    style = body.style if body.style in voice.STYLES else "natural"
-    update(vid, vo_status="working", vo_error=None, voice_id=voice_ref, voice_name=body.voice_name[:60], vo_style=style)
-    bg.add_task(voiceover_job, vid, voice_ref, body.voice_name, style)
+    style = body.style if body.style in voice.STYLES else "sample"
+    quality = body.quality if body.quality in voice.QUALITIES else "match"
+    update(vid, vo_status="working", vo_error=None, voice_id=voice_ref, voice_name=body.voice_name[:60],
+           vo_style=style, vo_quality=quality)
+    bg.add_task(voiceover_job, vid, voice_ref, body.voice_name, style, quality)
+
+
+TEST_CACHE = DATA / "voice_tests"
+
+
+@app.post("/api/voice-test")
+def voice_test(body: VoiceTest):
+    """Read one short line in the chosen voice/style/quality, to check it before voicing every clip.
+    Costs only that line's characters (about 60-120 credits), and the same test is never paid for twice."""
+    if not voice.key():
+        raise HTTPException(400, "Add ELEVENLABS_API_KEY in Render to make voiceovers.")
+    text = body.text.strip()
+    if not text:
+        db = load()
+        text = next(((db["videos"][i].get("script") or "").strip() for i in db["order"]
+                     if (db["videos"][i].get("script") or "").strip()), "")
+    text = text or "Well, that escalated quickly. Let's never speak of this again."
+    # A short test: whole sentences up to ~120 characters (or the first ~120 characters, cut at a word).
+    line = ""
+    for sent in re.split(r"(?<=[.!?])\s+", text):
+        if line and len(line) + len(sent) > 120:
+            break
+        line = (line + " " + sent).strip()
+    text = line if len(line) <= 140 else line[:120].rsplit(" ", 1)[0] + "."
+    voice_ref = re.sub(r"[^A-Za-z0-9:]", "", body.voice_id) or voice.DEFAULT_VOICE
+    try:
+        mp3 = voice.tts(text, resolve_voice(voice_ref, body.voice_name),
+                        body.style if body.style in voice.STYLES else "sample",
+                        body.quality if body.quality in voice.QUALITIES else "match", TEST_CACHE)
+    except Exception as e:  # noqa: BLE001
+        raise HTTPException(502, str(e)) from e
+    return FileResponse(mp3, media_type="audio/mpeg", headers={"X-Test-Text": urllib.parse.quote(text)})
     return {"ok": True}
 
 

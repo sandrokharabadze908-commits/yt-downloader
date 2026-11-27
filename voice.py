@@ -10,7 +10,12 @@ from pathlib import Path
 
 API = "https://api.elevenlabs.io/v1"
 # Flash v2.5 is ElevenLabs' cheapest model (half the credits per character of the Multilingual model).
-MODEL = os.environ.get("ELEVENLABS_MODEL", "eleven_flash_v2_5")
+# Quality: "match" uses the model the Voice Library samples are made with, so the voice sounds like its preview.
+# "cheap" uses Flash v2.5: half the credits and faster, but voices drift further from their samples.
+QUALITIES = {
+    "match": {"label": "Sounds like the sample (1 credit per character)", "model": "eleven_multilingual_v2"},
+    "cheap": {"label": "Cheaper (half the credits, less like the sample)", "model": "eleven_flash_v2_5"},
+}
 DEFAULT_VOICE = os.environ.get("ELEVENLABS_VOICE_ID", "JBFqnCBsd6RMkjVDRZzb")  # "George", a premade voice
 
 
@@ -63,12 +68,13 @@ def explain(code: int, body: str, path: str) -> str:
 
 
 # Delivery styles, so you can hear different intonations of the same voice.
+# "sample" sends no settings, so ElevenLabs uses the voice's own saved settings (closest to its preview).
+# The others keep similarity high so the voice stays recognisable, and only change delivery.
 STYLES = {
-    "natural": {"label": "Natural", "settings": {"stability": 0.5, "similarity_boost": 0.75, "style": 0.0, "speed": 1.0}},
-    "lively": {"label": "Lively / expressive", "settings": {"stability": 0.3, "similarity_boost": 0.75, "style": 0.0, "speed": 1.05}},
-    "dramatic": {"label": "Dramatic / unpredictable", "settings": {"stability": 0.15, "similarity_boost": 0.7, "style": 0.0, "speed": 1.0}},
-    "calm": {"label": "Calm / steady", "settings": {"stability": 0.8, "similarity_boost": 0.8, "style": 0.0, "speed": 0.95}},
-    "fast": {"label": "Fast / punchy", "settings": {"stability": 0.4, "similarity_boost": 0.75, "style": 0.0, "speed": 1.15}},
+    "sample": {"label": "As in the sample", "settings": None},
+    "lively": {"label": "Livelier", "settings": {"stability": 0.35, "similarity_boost": 0.9, "style": 0.0, "speed": 1.05}},
+    "calm": {"label": "Calmer / steadier", "settings": {"stability": 0.75, "similarity_boost": 0.9, "style": 0.0, "speed": 0.97}},
+    "fast": {"label": "Faster", "settings": {"stability": 0.5, "similarity_boost": 0.9, "style": 0.0, "speed": 1.12}},
 }
 
 
@@ -123,17 +129,27 @@ def _dur(p: Path) -> float:
     return float(out or 0)
 
 
-def build(text: str, folder: Path, voice_id: str, style: str = "natural") -> tuple[Path, float]:
-    """The commentary read out as one WAV. Returns (voiceover.wav, seconds).
-    The same text + voice + style is reused from cache, so it is never paid for twice."""
-    cache = folder / "tts"
+def tts(text: str, voice_id: str, style: str = "sample", quality: str = "match", cache: Path | None = None) -> Path | bytes:
+    q = QUALITIES.get(quality, QUALITIES["match"])
+    payload = {"text": text, "model_id": q["model"]}
+    if "flash" in q["model"] or "turbo" in q["model"]:
+        payload["language_code"] = "en"  # only these models take a language code
+    settings = STYLES.get(style, STYLES["sample"])["settings"]
+    if settings:
+        payload["voice_settings"] = settings
+    if cache is None:
+        return _req("POST", f"/text-to-speech/{voice_id}?output_format=mp3_44100_128", payload)
     cache.mkdir(parents=True, exist_ok=True)
-    settings = STYLES.get(style, STYLES["natural"])["settings"]
-    h = hashlib.sha1(f"{voice_id}|{MODEL}|en|{style}|{text}".encode()).hexdigest()[:16]
-    mp3 = cache / f"{h}.mp3"
+    mp3 = cache / (hashlib.sha1(json.dumps([voice_id, payload], sort_keys=True).encode()).hexdigest()[:16] + ".mp3")
     if not mp3.exists():
-        mp3.write_bytes(_req("POST", f"/text-to-speech/{voice_id}?output_format=mp3_44100_128",
-                             {"text": text, "model_id": MODEL, "language_code": "en", "voice_settings": settings}))
+        mp3.write_bytes(_req("POST", f"/text-to-speech/{voice_id}?output_format=mp3_44100_128", payload))
+    return mp3
+
+
+def build(text: str, folder: Path, voice_id: str, style: str = "sample", quality: str = "match") -> tuple[Path, float]:
+    """The commentary read out as one WAV. Returns (voiceover.wav, seconds).
+    The same text + voice + style + quality is reused from cache, so it is never paid for twice."""
+    mp3 = tts(text, voice_id, style, quality, folder / "tts")
     out = folder / "voiceover.wav"
     r = subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-i", str(mp3), "-ac", "2", "-ar", "48000",
                         "-c:a", "pcm_s16le", str(out)], capture_output=True, text=True)

@@ -73,9 +73,12 @@
       <b>Voice</b>
       <span id="curVoice" class="meta"></span>
       <select id="style" title="How the voice delivers the line"></select>
-      <span class="grow"></span>
-      <span class="meta">Press ▶ to hear a voice (free). This voice and style are used when you press Voiceover on a clip.</span>
+      <select id="quality" title="Voice model"></select>
+      <button class="small" id="testBtn" title="Reads one short line of your commentary in this voice (about 60-120 credits)">Test on my script</button>
+      <audio id="testAudio" controls style="height:30px;display:none"></audio>
+      <span class="meta" id="testMsg"></span>
     </div>
+    <div class="meta" style="margin-top:6px">▶ plays the voice's free sample. "Test on my script" reads one short line of your commentary with the settings above, so you can check it before voicing every clip.</div>
     <details id="voiceBrowser" style="margin-top:8px">
       <summary class="meta">Choose a voice: your voices plus thousands of English voices from the ElevenLabs library</summary>
       <div class="row" style="margin-top:8px">
@@ -216,7 +219,7 @@ function patch(el, v, i) {
   if (voBusy) st += spin("Making voiceover…");
   else if (v.vo_status === "error") st += `<span class="err">${esc(v.vo_error)}</span>`;
   else if (v.vo_stale) st += `<span class="meta">Commentary, voice or style changed. Redo the voiceover to update it.</span>`;
-  else if (v.vo_ready) st += `<span class="meta">${esc(v.voice_name || "Voice")} · ${esc((state.styles || {})[v.vo_style] || "")}</span>`;
+  else if (v.vo_ready) st += `<span class="meta">${esc(v.voice_name || "Voice")} · ${esc((state.styles || {})[v.vo_style] || "")} · ${v.vo_quality === "cheap" ? "cheaper model" : "sample-quality model"}</span>`;
   if (v.prep_status === "error") st += `<div class="err">Download failed: ${esc(v.prep_error)}</div>`;
   el.querySelector(".status").innerHTML = st;
 }
@@ -236,7 +239,7 @@ async function genAI(id, el) {
 async function genVO(id, el) {
   const ta = el.querySelector(".script");
   if (dirty.has(id)) await saveScript(id, ta);
-  const body = { voice_id: chosen?.id || state.default_voice, voice_name: chosen?.name || "Default voice", style: $("#style").value || "natural" };
+  const body = voiceBody();
   try { await api(`/api/videos/${id}/voiceover`, { method: "POST", body: JSON.stringify(body) }); refresh(); }
   catch (e) { msg(`<span class="err">${esc(e.message)}</span>`); }
 }
@@ -247,12 +250,28 @@ async function move(id, d) {
 
 /* ---------- voices ---------- */
 function fillStyles() {
-  const sel = $("#style");
-  if (sel.options.length || !state.styles) return;
-  sel.innerHTML = Object.entries(state.styles).map(([k, l]) => `<option value="${k}">${esc(l)}</option>`).join("");
-  sel.value = localStorage.getItem(KEY + "-style") || "natural";
-  sel.onchange = () => localStorage.setItem(KEY + "-style", sel.value);
+  for (const [id, opts, def] of [["#style", state.styles, "sample"], ["#quality", state.qualities, "match"]]) {
+    const sel = $(id);
+    if (sel.options.length || !opts) continue;
+    sel.innerHTML = Object.entries(opts).map(([k, l]) => `<option value="${k}">${esc(l)}</option>`).join("");
+    const saved = localStorage.getItem(KEY + id);
+    sel.value = saved && opts[saved] ? saved : def;
+    sel.onchange = () => localStorage.setItem(KEY + id, sel.value);
+  }
 }
+function voiceBody() {
+  return { voice_id: chosen?.id || state.default_voice, voice_name: chosen?.name || "Default voice",
+           style: $("#style").value || "sample", quality: $("#quality").value || "match" };
+}
+$("#testBtn").onclick = async () => {
+  const btn = $("#testBtn"); btn.disabled = true; $("#testMsg").innerHTML = spin("Making a test line…");
+  try {
+    const r = await api("/api/voice-test", { method: "POST", body: JSON.stringify(voiceBody()) });
+    const a = $("#testAudio"); a.src = URL.createObjectURL(await r.blob()); a.style.display = ""; a.play();
+    $("#testMsg").textContent = "“" + decodeURIComponent(r.headers.get("X-Test-Text") || "") + "”";
+  } catch (e) { $("#testMsg").innerHTML = `<span class="err">${esc(e.message)}</span>`; }
+  btn.disabled = false;
+};
 function showChosen() {
   $("#curVoice").innerHTML = chosen
     ? `<button class="small play" title="Hear this voice" onclick="preview('${esc(chosen.preview || "")}')">▶</button> <b style="color:var(--text)">${esc(chosen.name)}</b> ${esc(chosen.info || "")}`
