@@ -15,7 +15,7 @@ DEFAULT_VOICE = os.environ.get("ELEVENLABS_VOICE_ID", "JBFqnCBsd6RMkjVDRZzb")  #
 
 
 def key() -> str:
-    return os.environ.get("ELEVENLABS_API_KEY", "")
+    return os.environ.get("ELEVENLABS_API_KEY", "").strip().strip("\"'")
 
 
 def _req(method: str, path: str, body: dict | None = None) -> bytes:
@@ -25,12 +25,41 @@ def _req(method: str, path: str, body: dict | None = None) -> bytes:
         with urllib.request.urlopen(req, timeout=120) as r:
             return r.read()
     except urllib.error.HTTPError as e:
-        detail = e.read().decode(errors="ignore")[:400]
-        if e.code == 401:
-            raise RuntimeError("ElevenLabs rejected the API key. Check ELEVENLABS_API_KEY in Render.") from e
-        if "quota" in detail.lower() or e.code == 402:
-            raise RuntimeError("Your ElevenLabs credits have run out for this month.") from e
-        raise RuntimeError(f"ElevenLabs error {e.code}: {detail}") from e
+        raise RuntimeError(explain(e.code, e.read().decode(errors="ignore"), path)) from e
+    except urllib.error.URLError as e:
+        raise RuntimeError(f"Couldn't reach ElevenLabs ({e.reason}). Please try again.") from e
+
+
+def explain(code: int, body: str, path: str) -> str:
+    """Turn ElevenLabs errors into a plain sentence with the fix."""
+    try:
+        d = json.loads(body).get("detail", {})
+        status, message = (d.get("status", ""), d.get("message", "")) if isinstance(d, dict) else ("", str(d))
+    except Exception:  # noqa: BLE001
+        status, message = "", body[:300]
+    low = (status + " " + message).lower()
+    if "unusual_activity" in low or "unusual activity" in low:
+        return ("ElevenLabs blocks its free plan from cloud servers like this one ('unusual activity'). "
+                "This isn't fixable in the app: it needs a paid ElevenLabs plan (Starter, about $5/month). "
+                "ElevenLabs says: " + message)
+    if "missing_permission" in low or "permission" in low:
+        need = "Voices: Write" if "/voices/add" in path else ("Text to Speech" if "text-to-speech" in path else "Voices: Read")
+        return (f"Your ElevenLabs API key is missing a permission ({need}). In ElevenLabs go to API Keys, edit the key "
+                f"and turn on {need} (or set Voices to Write), then try again. ElevenLabs says: {message}")
+    if "free_users_not_allowed" in low or ("library" in low and ("free" in low or "plan" in low)) or code == 402 and "/voices/add" in path:
+        return ("ElevenLabs' free plan can't use Voice Library voices through the API. Pick a voice from "
+                "'My voices' instead, or upgrade the ElevenLabs plan. ElevenLabs says: " + message)
+    if "quota" in low or "credits" in low:
+        return "Your ElevenLabs credits have run out for this month. ElevenLabs says: " + message
+    if "voice_limit" in low or "limit" in low and "/voices/add" in path:
+        return ("Your ElevenLabs plan can't hold more custom voices. Remove one in ElevenLabs (My Voices) "
+                "or pick a voice from 'My voices'. ElevenLabs says: " + message)
+    if "voice_not_found" in low or code == 404:
+        return "That voice isn't available anymore. Please pick another one."
+    if code == 401 or "invalid_api_key" in low:
+        return ("ElevenLabs says the API key is invalid (401). Copy the key again from ElevenLabs > API Keys and paste "
+                "it as ELEVENLABS_API_KEY on yt-downloader-g977 in Render (no spaces). ElevenLabs says: " + message)
+    return f"ElevenLabs error {code}: {message or body[:300]}"
 
 
 # Delivery styles, so you can hear different intonations of the same voice.
@@ -83,9 +112,6 @@ def usable_voice_id(voice_ref: str, name: str, added: dict) -> str:
     except RuntimeError as e:
         if "already" in str(e).lower():
             return vid
-        if "limit" in str(e).lower():
-            raise RuntimeError("Your ElevenLabs plan can't hold more library voices. Remove one in ElevenLabs "
-                               "(My Voices) or pick a voice from your own list.") from e
         raise
     added[voice_ref] = res.get("voice_id") or vid
     return added[voice_ref]
