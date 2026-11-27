@@ -1190,6 +1190,7 @@ def _warm_up():
         pass
 
 
-threading.Thread(target=_warm_up, daemon=True).start()
+# Wait until the server is up and has passed Render's health check before using the tiny CPU for this.
+threading.Timer(90, _warm_up).start()
 
 app.mount("/", StaticFiles(directory=Path(__file__).parent / "static", html=True), name="static")
