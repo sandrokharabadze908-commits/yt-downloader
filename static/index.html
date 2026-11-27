@@ -49,15 +49,15 @@
 <body>
 <header>
   <h1><span>&#9654;</span> YT downloader</h1>
-  <div class="sub">Add YouTube, TikTok or Instagram videos one by one. Each gets an entertaining commentary script and a Premiere Pro export.</div>
+  <div class="sub">Add TikTok videos and Instagram Reels one by one. Each gets an entertaining commentary script and a Premiere Pro export.</div>
 </header>
 <main>
   <div id="notices"></div>
   <form class="add" id="addForm">
-    <input type="text" id="url" placeholder="Paste a YouTube, TikTok or Instagram Reels link" autocomplete="off">
+    <input type="text" id="url" placeholder="Paste a TikTok or Instagram Reels link" autocomplete="off">
     <button class="primary" type="submit">Add video</button>
   </form>
-  <div class="meta">Only download videos you own or have permission to use. YouTube, TikTok and Instagram don't allow downloading most videos.</div>
+  <div class="meta">Only download videos you own or have permission to use. TikTok and Instagram don't allow downloading most videos.</div>
 
   <div class="bar">
     <button id="combineBtn" class="primary">Combine selected into one file</button>
@@ -197,7 +197,7 @@ $("#combineBtn").onclick = async () => {
 
 $("#cookiesBtn").onclick = () => {
   if (state.cookies && confirm("Cookies are added. Press OK to remove them all, or Cancel to add cookies for another site.")) { api("/api/cookies", { method: "DELETE" }).then(refresh); return; }
-  alertBox("While logged in, export cookies.txt from youtube.com, instagram.com or tiktok.com with a browser extension like 'Get cookies.txt LOCALLY', then choose the file. You can add one file per site.");
+  alertBox("While logged in, export cookies.txt from instagram.com or tiktok.com with a browser extension like 'Get cookies.txt LOCALLY', then choose the file. You can add one file per site.");
   $("#cookiesFile").click();
 };
 $("#cookiesFile").onchange = async e => {

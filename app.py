@@ -1,4 +1,4 @@
-"""YouTube Commentary Studio: add videos, get AI commentary scripts, export for Premiere Pro."""
+"""YT downloader: add TikTok / Instagram Reels videos, get AI commentary scripts, export for Premiere Pro."""
 import base64
 import json
 import os
@@ -113,7 +113,6 @@ def download(vid: str, url: str):
     folder.mkdir(exist_ok=True)
     opts = {
         "outtmpl": str(folder / "source.%(ext)s"),
-        # Works for YouTube, TikTok, Instagram Reels and many other sites (anything yt-dlp supports).
         # Prefer up to 1080p (smaller side, so vertical videos stay sharp) and H.264/AAC, which Premiere handles best.
         "format": "bv*+ba/b",
         "format_sort": ["res:1080", "vcodec:h264", "acodec:aac", "ext:mp4:m4a"],
@@ -196,7 +195,7 @@ SCRIPT_SCHEMA = {
     "additionalProperties": False,
 }
 
-SYSTEM = """You are a witty, high-energy video commentator writing voice-over scripts for a YouTube commentary channel.
+SYSTEM = """You are a witty, high-energy video commentator writing voice-over scripts for a commentary channel that reacts to TikTok videos and Instagram Reels.
 You watch footage (given as timestamped frames plus any transcript) and narrate what is happening in an entertaining way:
 playful observations, jokes, reactions, light roasting, and dramatic play-by-play, while staying accurate to what is on screen.
 Rules:
@@ -327,6 +326,21 @@ def public(v: dict) -> dict:
                                    "headline", "segments", "width", "height", "fps")}
 
 
+def allowed_link(url: str) -> bool:
+    """Only TikTok videos and Instagram Reels are accepted."""
+    from urllib.parse import urlparse
+
+    if not re.match(r"^https?://", url, re.I):
+        return False
+    u = urlparse(url)
+    host = (u.hostname or "").lower()
+    if host == "tiktok.com" or host.endswith(".tiktok.com"):
+        return True  # includes www., m., vm. and vt. short links
+    if host in ("instagram.com", "www.instagram.com", "m.instagram.com"):
+        return bool(re.match(r"^/(?:[\w.]+/)?(reel|reels|p|tv)/[\w-]+", u.path))
+    return False
+
+
 @app.get("/api/videos")
 def list_videos():
     db = load()
@@ -337,8 +351,9 @@ def list_videos():
 @app.post("/api/videos")
 def add_video(body: AddVideo, bg: BackgroundTasks):
     url = body.url.strip()
-    if not re.match(r"^https?://", url):
-        raise HTTPException(400, "Please paste a full link starting with https://")
+    if not allowed_link(url):
+        raise HTTPException(400, "Only TikTok and Instagram Reels links are supported. "
+                                 "Paste a link like https://www.tiktok.com/@user/video/... or https://www.instagram.com/reel/...")
     vid = uuid.uuid4().hex[:10]
     with lock:
         db = load()
@@ -403,7 +418,7 @@ async def upload_cookies(file: UploadFile = File(...)):
     rows = [l for l in data.splitlines() if l.strip() and not l.startswith("#") and l.count("\t") >= 6]
     if not rows:
         raise HTTPException(400, "That doesn't look like a cookies.txt file.")
-    # Merge with cookies already uploaded, so YouTube, Instagram and TikTok cookies can live side by side.
+    # Merge with cookies already uploaded, so Instagram and TikTok cookies can live side by side.
     old = COOKIES.read_text().splitlines() if COOKIES.exists() else []
     merged = {}
     for l in old + rows:

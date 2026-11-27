@@ -1,8 +1,8 @@
 # YT downloader
 
-A web app for making YouTube commentary videos.
+A web app for making commentary videos from TikTok videos and Instagram Reels.
 
-1. Paste YouTube, TikTok or Instagram Reels links one by one.
+1. Paste TikTok or Instagram Reels links one by one. Other links (including YouTube) are rejected.
 2. The app downloads each video, and Claude watches it (frames + transcript) and writes an entertaining, timed commentary script.
 3. Download a Premiere Pro package per video (video MP4, audio WAV, SRT captions, plain-text script, and an XML timeline), or tick several videos and combine them into one file.
 
@@ -15,7 +15,7 @@ Click **New > Blueprint** in Render, pick this repo, and fill in:
 - `ANTHROPIC_API_KEY`: your key from console.anthropic.com
 - `APP_PASSWORD`: a password for the site (the browser asks for it; any username works)
 
-If downloads fail with a login or "not a bot" message, export `cookies.txt` from that site (youtube.com, instagram.com, tiktok.com) while logged in and upload it with the **Site cookies** button. Uploads from different sites are merged.
+If downloads fail with a login or "not a bot" message, export `cookies.txt` from that site (instagram.com or tiktok.com) while logged in and upload it with the **Site cookies** button. Uploads from different sites are merged.
 
 ## Run locally
 
