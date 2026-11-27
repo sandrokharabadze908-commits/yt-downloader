@@ -2,6 +2,9 @@
 import hashlib
 import json
 import os
+import random
+import re
+import threading
 import subprocess
 import urllib.error
 import urllib.parse
@@ -129,20 +132,62 @@ def _dur(p: Path) -> float:
     return float(out or 0)
 
 
+def _clean_text(text: str) -> str:
+    """ElevenLabs can swallow the last words when a line doesn't end cleanly, so always end with punctuation."""
+    text = re.sub(r"\s+", " ", text).strip()
+    if text and not re.search(r"[.!?…][\"'”’)\]]*$", text):
+        text += "."
+    return text
+
+
+def _too_short(audio: bytes, text: str) -> bool:
+    """Spoken English rarely goes faster than ~4.2 words a second. Shorter audio means words were dropped."""
+    words = len(text.split())
+    if words < 6:
+        return False
+    tmp = Path(f"/tmp/tts_check_{os.getpid()}_{threading.get_ident()}.mp3")
+    tmp.write_bytes(audio)
+    try:
+        return _dur(tmp) < words / 4.2
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+def _speak(voice_id: str, payload: dict) -> bytes:
+    """Generate, and if the audio is clearly missing words, try again (up to 2 more times) and keep the longest."""
+    best, best_len = None, -1.0
+    for attempt in range(3):
+        body = dict(payload)
+        if attempt:
+            body["seed"] = random.randint(1, 4_000_000_000)  # a fresh take
+        audio = _req("POST", f"/text-to-speech/{voice_id}?output_format=mp3_44100_128", body)
+        if not _too_short(audio, payload["text"]):
+            return audio
+        tmp = Path(f"/tmp/tts_len_{os.getpid()}_{threading.get_ident()}.mp3")
+        tmp.write_bytes(audio)
+        length = _dur(tmp)
+        tmp.unlink(missing_ok=True)
+        if length > best_len:
+            best, best_len = audio, length
+    return best
+
+
 def tts(text: str, voice_id: str, style: str = "sample", quality: str = "match", cache: Path | None = None) -> Path | bytes:
     q = QUALITIES.get(quality, QUALITIES["match"])
-    payload = {"text": text, "model_id": q["model"]}
+    payload = {"text": _clean_text(text), "model_id": q["model"]}
     if "flash" in q["model"] or "turbo" in q["model"]:
         payload["language_code"] = "en"  # only these models take a language code
     settings = STYLES.get(style, STYLES["sample"])["settings"]
     if settings:
         payload["voice_settings"] = settings
     if cache is None:
-        return _req("POST", f"/text-to-speech/{voice_id}?output_format=mp3_44100_128", payload)
+        return _speak(voice_id, payload)
     cache.mkdir(parents=True, exist_ok=True)
     mp3 = cache / (hashlib.sha1(json.dumps([voice_id, payload], sort_keys=True).encode()).hexdigest()[:16] + ".mp3")
     if not mp3.exists():
-        mp3.write_bytes(_req("POST", f"/text-to-speech/{voice_id}?output_format=mp3_44100_128", payload))
+        tmp = mp3.with_suffix(".part")
+        tmp.write_bytes(_speak(voice_id, payload))
+        tmp.replace(mp3)  # never leave a half-written file in the cache
     return mp3
 
 
@@ -151,8 +196,9 @@ def build(text: str, folder: Path, voice_id: str, style: str = "sample", quality
     The same text + voice + style + quality is reused from cache, so it is never paid for twice."""
     mp3 = tts(text, voice_id, style, quality, folder / "tts")
     out = folder / "voiceover.wav"
-    r = subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-i", str(mp3), "-ac", "2", "-ar", "48000",
-                        "-c:a", "pcm_s16le", str(out)], capture_output=True, text=True)
+    # Decode the whole file and add a short silent tail so no player or editor clips the last word.
+    r = subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-i", str(mp3), "-af", "apad=pad_dur=0.35",
+                        "-ac", "2", "-ar", "48000", "-c:a", "pcm_s16le", str(out)], capture_output=True, text=True)
     if r.returncode != 0:
         raise RuntimeError(r.stderr[-800:])
     return out, round(_dur(out), 3)

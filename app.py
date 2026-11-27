@@ -443,17 +443,36 @@ def word_count(text: str) -> int:
     return len((text or "").split())
 
 
-def cap_words(text: str, limit: int = MAX_WORDS) -> str:
-    """Hard cap: keep whole sentences that fit, otherwise cut at the limit."""
-    words = text.split()
-    if len(words) <= limit:
-        return text.strip()
+MIN_WORDS = 20  # below this it rarely sums up the clip
+
+
+def trim_to_sentences(text: str, limit: int = MAX_WORDS) -> str | None:
+    """Keep only whole sentences that fit the limit. None if that would leave too little. Never cuts a sentence."""
     kept = ""
     for sent in re.split(r"(?<=[.!?])\s+", text.strip()):
         if word_count(kept + " " + sent) > limit:
             break
         kept = (kept + " " + sent).strip()
-    return kept if word_count(kept) >= 12 else " ".join(words[:limit]).rstrip(",;:") + "."
+    return kept if word_count(kept) >= 15 and complete(kept) else None
+
+
+def complete(text: str) -> bool:
+    """Ends like a finished sentence (., !, ? or …, optionally followed by a closing quote/bracket)."""
+    return bool(re.search(r"[.!?…][\"'”’)\]]*\s*$", text.strip()))
+
+
+def problems_with(text: str) -> list[str]:
+    p = []
+    if not is_english_script(text):
+        p.append("It must be written in English.")
+    n = word_count(text)
+    if n > MAX_WORDS:
+        p.append(f"It is {n} words; it must be {MIN_WORDS + 5} to {MAX_WORDS} words.")
+    elif n < MIN_WORDS:
+        p.append(f"It is only {n} words; it must be {MIN_WORDS + 5} to {MAX_WORDS} words.")
+    if not complete(text):
+        p.append("It must end with a complete sentence.")
+    return p
 
 
 def is_english_script(text: str) -> bool:
@@ -492,14 +511,15 @@ def write_script(vid: str, extra: str = "") -> str:
         + f"Write the commentary now, in English, 25 to {MAX_WORDS} words.")})
 
     client = anthropic.Anthropic()
-    messages = [{"role": "user", "content": content}]
-    for attempt in range(2):
-        extra_args = {}
-        if "haiku" not in MODEL:  # server-side refusal fallback exists for Sonnet/Opus, not Haiku
-            extra_args = {"betas": ["server-side-fallback-2026-07-01"], "fallbacks": "default"}
+    first = [{"role": "user", "content": content}]
+    messages, candidates = first, []
+    extra_args = {}
+    if "haiku" not in MODEL:  # server-side refusal fallback exists for Sonnet/Opus, not Haiku
+        extra_args = {"betas": ["server-side-fallback-2026-07-01"], "fallbacks": "default"}
+    for attempt in range(4):
         with client.beta.messages.stream(
             model=MODEL,
-            max_tokens=4000,
+            max_tokens=8000,
             system=SYSTEM,
             # A 30-word blurb needs little deliberation: low effort keeps it fast and cheap.
             output_config={"effort": "low", "format": {"type": "json_schema", "schema": SCRIPT_SCHEMA}},
@@ -509,22 +529,29 @@ def write_script(vid: str, extra: str = "") -> str:
             msg = stream.get_final_message()
         if msg.stop_reason == "refusal":
             raise RuntimeError("The AI declined to write a commentary for this video.")
-        if msg.stop_reason == "max_tokens":
-            raise RuntimeError("The AI response got cut off. Please try again.")
-        text = json.loads(next(b.text for b in msg.content if b.type == "text"))["commentary"].strip()
-        problems = []
-        if not is_english_script(text):
-            problems.append("It must be written in English")
-        if word_count(text) > MAX_WORDS + 2:
-            problems.append(f"It is {word_count(text)} words; use at most {MAX_WORDS}")
-        if not problems or attempt == 1:
-            if not is_english_script(text):
-                raise RuntimeError("The AI didn't answer in English. Please press the button again.")
-            return cap_words(text)
-        # Ask once more for a fixed version.
-        messages = messages + [{"role": "assistant", "content": msg.content},
-                               {"role": "user", "content": ". ".join(problems) + ". Rewrite it."}]
-    return cap_words(text)
+        try:
+            text = json.loads(next(b.text for b in msg.content if b.type == "text"))["commentary"].strip()
+        except Exception:  # noqa: BLE001 - cut-off or malformed reply: ask again from scratch
+            messages = first
+            continue
+        text = re.sub(r"\s+", " ", text).strip().strip('"').strip()
+        issues = problems_with(text)
+        if not issues:
+            return text
+        candidates.append(text)
+        # Show it what was wrong and ask for a complete, correctly sized version.
+        messages = first + [{"role": "assistant", "content": msg.content},
+                            {"role": "user", "content": " ".join(issues) + " Rewrite the whole commentary as "
+                             f"complete sentences, {MIN_WORDS + 5} to {MAX_WORDS} words, in English."}]
+    # Still not right after several tries: use whole sentences only, never a sentence cut in half.
+    for text in reversed(candidates):
+        if is_english_script(text):
+            if 12 <= word_count(text) <= MAX_WORDS and complete(text):
+                return text
+            trimmed = trim_to_sentences(text)
+            if trimmed:
+                return trimmed
+    raise RuntimeError("The AI couldn't get this one right. Please press the button again.")
 
 
 def vo_key(v: dict) -> str:
