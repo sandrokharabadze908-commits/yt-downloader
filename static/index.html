@@ -375,14 +375,18 @@ async function runExport(path, btn, doneText) {
   btn.disabled = true;
   try {
     const { job } = await (await api(path, { method: "POST", body: JSON.stringify({ ids: [] }) })).json();
-    const j = await waitJob(job, j => msg(spin(j.done < j.total ? `Fetching clips: ${j.done} of ${j.total}${j.current ? " · " + esc(j.current) : ""}` : "Building the package…")));
+    const t0 = Date.now();
+    const j = await waitJob(job, j => {
+      const mins = Math.floor((Date.now() - t0) / 60000), secs = Math.floor((Date.now() - t0) / 1000) % 60;
+      msg(spin((j.done < j.total ? `Fetching clips: ${j.done} of ${j.total}${j.current ? " · " + esc(j.current) : ""}` : esc(j.current || "Building the package…")) + ` · ${mins}:${String(secs).padStart(2, "0")}`));
+    });
     location.href = `/api/jobs/${job}/download`;
     msg(`<span class="good">${doneText}</span>` + (j.failed?.length ? ` <span class="err">${j.failed.length} clip(s) couldn't be downloaded and were left out (see NOT_INCLUDED.txt).</span>` : ""));
   } catch (e) { msg(`<span class="err">${esc(e.message)}</span>`); }
   btn.disabled = false; refresh();
 }
 $("#exportBtn").onclick = () => runExport("/api/download-all", $("#exportBtn"), "Your Premiere package is downloading.");
-$("#combineBtn").onclick = () => runExport("/api/combine", $("#combineBtn"), "Your combined video package is downloading.");
+$("#combineBtn").onclick = () => confirm("Rendering one combined video re-encodes every clip. On the free server that takes roughly 1 to 3 minutes per clip, at 720p.\n\nFor full quality and a much faster result, use 'Export Premiere package' instead.\n\nRender anyway?") && runExport("/api/combine", $("#combineBtn"), "Your combined video package is downloading.");
 
 $("#addForm").onsubmit = async e => {
   e.preventDefault();

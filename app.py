@@ -96,8 +96,11 @@ def safe_name(s: str) -> str:
 
 
 # ---------- helpers ----------
-def run(cmd: list[str]):
-    r = subprocess.run(cmd, capture_output=True, text=True)
+def run(cmd: list[str], timeout: float | None = None):
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+    except subprocess.TimeoutExpired as e:
+        raise RuntimeError("This step took too long on the free server and was stopped.") from e
     if r.returncode != 0:
         raise RuntimeError((r.stderr or r.stdout)[-1500:])
     return r.stdout
@@ -1086,7 +1089,7 @@ def combine_job(job: str):
             raise RuntimeError("None of the clips could be downloaded.")
         j["current"] = "Joining the videos"
         with WORK:
-            out = build_combined([get(i) for i in ok])
+            out = build_combined([get(i) for i in ok], j)
         if j["failed"]:
             with zipfile.ZipFile(out, "a") as z:
                 z.writestr("NOT_INCLUDED.txt", "These clips could not be downloaded:\n\n" + "\n\n".join(
@@ -1096,9 +1099,15 @@ def combine_job(job: str):
         j.update(status="error", error=str(e)[-600:])
 
 
-def build_combined(vs: list[dict]) -> Path:
+# The combined render re-encodes every clip, which is slow on the free server's tiny CPU, so it renders at 720p
+# with the fastest encoder preset. The Premiere export needs no encoding at all and stays full quality.
+COMBINE_X264 = ["-c:v", "libx264", "-preset", "ultrafast", "-crf", "23", "-pix_fmt", "yuv420p", "-threads", "2"]
+
+
+def build_combined(vs: list[dict], job: dict | None = None) -> Path:
     """One rendered video: clip 1, then its commentary (last frame held while the voiceover plays), clip 2, ..."""
     W, H, _ = canvas(vs)
+    W, H = (720, 1280) if H > W else (1280, 720)
     work = EXPORTS / f"combine_{uuid.uuid4().hex[:8]}"
     work.mkdir()
     try:
@@ -1125,8 +1134,11 @@ def build_combined(vs: list[dict]) -> Path:
                 vf += "[v]"
                 af += ";[orig]anull[a]"
             p = work / f"p{i}.mp4"
+            if job is not None:
+                job["current"] = f"Rendering clip {i + 1} of {len(vs)}"
             run(["ffmpeg", "-y", "-loglevel", "error", *inputs, "-filter_complex", vf + ";" + af,
-                 "-map", "[v]", "-map", "[a]", *X264, "-c:a", "aac", "-b:a", "192k", "-ar", "48000", str(p)])
+                 "-map", "[v]", "-map", "[a]", *COMBINE_X264, "-c:a", "aac", "-b:a", "160k", "-ar", "48000", str(p)],
+                timeout=600)
             parts.append(p)
             pd = probe(p)["duration"]
             caps += caption_segments(v, t + d)
