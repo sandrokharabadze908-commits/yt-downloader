@@ -119,8 +119,26 @@ def has_audio(p: Path) -> bool:
     return "audio" in run(["ffprobe", "-v", "error", "-show_entries", "stream=codec_type", "-of", "csv=p=0", str(p)])
 
 
+def friendly_error(msg: str) -> str:
+    low = msg.lower()
+    if "instagram" in low and any(k in low for k in ("login", "log in", "rate-limit", "rate limit", "empty media",
+                                                       "not available", "cookies", "401", "403")):
+        return ("Instagram blocked the download because this server isn't logged in. Fix: while logged in to "
+                "instagram.com, export a cookies.txt file and upload it with the Site cookies button, then try again.")
+    if "tiktok" in low and any(k in low for k in ("login", "log in", "cookies", "403", "blocked", "unable to extract")):
+        return ("TikTok blocked the download from this server. Fix: export a cookies.txt from tiktok.com and upload it "
+                "with the Site cookies button, then try again.")
+    if "timed out" in low or "timeout" in low:
+        return "The site took too long to answer. Please try again in a minute."
+    if "private" in low:
+        return "This video is private or was removed."
+    return msg[-600:]
+
+
 def ydl_opts(**extra) -> dict:
-    opts = {"quiet": True, "noprogress": True, "noplaylist": True, **extra}
+    # Short timeouts and few retries: a blocked site should fail in seconds, not hang the queue.
+    opts = {"quiet": True, "noprogress": True, "noplaylist": True, "socket_timeout": 20,
+            "retries": 2, "extractor_retries": 1, "fragment_retries": 2, **extra}
     if COOKIES.exists():
         opts["cookiefile"] = str(COOKIES)
     return opts
@@ -243,8 +261,8 @@ def prepare(vid: str):
                     fields[k] = info[k]
             update(vid, **fields)
         except Exception as e:
-            msg = str(e)
-            update(vid, prep_status="error", prep_error=msg[-800:])
+            msg = friendly_error(str(e))
+            update(vid, prep_status="error", prep_error=msg)
             raise RuntimeError(msg) from e
 
 
@@ -755,7 +773,7 @@ def prepare_all_job(job: str):
         try:
             prepare(vid)
         except Exception as e:  # noqa: BLE001
-            j["failed"].append({"title": v.get("title") or v["url"], "error": str(e)[-300:]})
+            j["failed"].append({"title": v.get("title") or v["url"], "error": str(e)[-600:]})
         j["done"] += 1
     j["status"] = "done" if len(j["failed"]) < len(j["ids"]) else "error"
     if j["status"] == "error":
