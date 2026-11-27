@@ -764,7 +764,7 @@ def voice_test(body: VoiceTest):
     # A short test: whole sentences up to ~120 characters (or the first ~120 characters, cut at a word).
     line = ""
     for sent in re.split(r"(?<=[.!?])\s+", text):
-        if line and len(line) + len(sent) > 120:
+        if len(line) >= 40 and len(line) + len(sent) > 120:
             break
         line = (line + " " + sent).strip()
     text = line if len(line) <= 140 else line[:120].rsplit(" ", 1)[0] + "."
