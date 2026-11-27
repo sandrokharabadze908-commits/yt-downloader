@@ -94,6 +94,12 @@
     </details>
   </div>
 
+  <div class="row" style="margin-bottom:10px">
+    <button id="bulkAI" class="primary">AI commentary for all clips</button>
+    <button id="bulkVO">Voiceover for all clips</button>
+    <span class="meta" id="bulkMsg"></span>
+  </div>
+
   <div id="grid"></div>
 
   <div class="export">
@@ -143,6 +149,7 @@ function render() {
   $("#exportBtn").textContent = `Export Premiere package (all ${state.videos.length} clips)`;
   $("#counts").textContent = state.videos.length ? `${done} of ${state.videos.length} have commentary · ${vo} have voiceover ·` : "";
 
+  bulkStatus();
   const grid = $("#grid");
   if (!state.videos.length) { grid.innerHTML = `<div class="empty">No clips yet. Paste a link above to start.</div>`; cards.clear(); return; }
   grid.querySelector(".empty")?.remove();
@@ -249,6 +256,42 @@ async function move(id, d) {
   const o = state.videos.map(v => v.id), i = o.indexOf(id); [o[i], o[i + d]] = [o[i + d], o[i]];
   await api("/api/order", { method: "PUT", body: JSON.stringify({ order: o }) }); refresh();
 }
+
+/* ---------- bulk ---------- */
+function bulkStatus() {
+  const vs = state.videos;
+  const aiBusy = vs.filter(v => ["working", "writing"].includes(v.ai_status)).length;
+  const voBusy = vs.filter(v => v.vo_status === "working").length;
+  const noScript = vs.filter(v => !(v.script || "").trim() && !["working", "writing"].includes(v.ai_status)).length;
+  const needVO = vs.filter(v => (v.script || "").trim() && !v.vo_ready && v.vo_status !== "working");
+  $("#bulkAI").disabled = !state.ai_ready || !noScript;
+  $("#bulkAI").title = noScript ? `Writes a commentary for the ${noScript} clip(s) that don't have one. Clips you already wrote are left alone.` : "Every clip already has a commentary.";
+  $("#bulkVO").disabled = !state.tts_ready || !needVO.length;
+  $("#bulkVO").title = needVO.length ? `Voices the ${needVO.length} clip(s) that have a commentary but no up-to-date voiceover.` : "Nothing to voice.";
+  const parts = [];
+  if (aiBusy) parts.push(spin(`AI writing: ${vs.length - noScript - aiBusy} of ${vs.length} done, ${aiBusy} in progress`));
+  if (voBusy) parts.push(spin(`Voiceovers: ${voBusy} in progress`));
+  const errs = vs.filter(v => v.ai_status === "error" || v.vo_status === "error").length;
+  if (errs && !aiBusy && !voBusy) parts.push(`<span class="err">${errs} clip(s) had a problem. See the message on those cards.</span>`);
+  $("#bulkMsg").innerHTML = parts.join(" · ");
+  return needVO;
+}
+$("#bulkAI").onclick = async () => {
+  for (const id of dirty) { const ta = cards.get(id)?.querySelector(".script"); if (ta) await saveScript(id, ta); }
+  try { const r = await (await api("/api/bulk/ai", { method: "POST" })).json(); $("#bulkMsg").innerHTML = spin(`Writing ${r.started} commentaries…`); refresh(); }
+  catch (e) { $("#bulkMsg").innerHTML = `<span class="err">${esc(e.message)}</span>`; }
+};
+$("#bulkVO").onclick = async () => {
+  for (const id of dirty) { const ta = cards.get(id)?.querySelector(".script"); if (ta) await saveScript(id, ta); }
+  await refresh();
+  const need = bulkStatus();
+  if (!need.length) return;
+  const chars = need.reduce((n, v) => n + (v.script_chars || 0), 0);
+  const credits = Math.ceil(chars * ($("#quality").value === "cheap" ? 0.5 : 1));
+  if (!confirm(`Make voiceovers for ${need.length} clip(s) with ${chosen?.name || "the default voice"}?\n\nAbout ${credits.toLocaleString()} ElevenLabs credits. Clips that already have an up-to-date voiceover are skipped.`)) return;
+  try { const r = await (await api("/api/bulk/voiceover", { method: "POST", body: JSON.stringify(voiceBody()) })).json(); $("#bulkMsg").innerHTML = spin(`Voicing ${r.started} clips…`); refresh(); }
+  catch (e) { $("#bulkMsg").innerHTML = `<span class="err">${esc(e.message)}</span>`; }
+};
 
 /* ---------- voices ---------- */
 function fillStyles() {

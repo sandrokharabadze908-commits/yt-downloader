@@ -746,6 +746,50 @@ def make_voiceover(vid: str, body: VoiceReq, bg: BackgroundTasks):
     bg.add_task(voiceover_job, vid, voice_ref, body.voice_name, style, quality)
 
 
+# ---------- bulk actions ----------
+from concurrent.futures import ThreadPoolExecutor  # noqa: E402
+
+AI_POOL = ThreadPoolExecutor(max_workers=3)   # AI calls are light: a few at once
+VO_POOL = ThreadPoolExecutor(max_workers=2)   # ElevenLabs allows only a few requests at once on small plans
+
+
+@app.post("/api/bulk/ai")
+def bulk_ai():
+    """AI commentary for every clip that has none yet. Clips you already wrote are left alone."""
+    if not os.environ.get("ANTHROPIC_API_KEY"):
+        raise HTTPException(400, "Add ANTHROPIC_API_KEY in Render to use AI scripts.")
+    db = load()
+    todo = [i for i in db["order"] if not (db["videos"][i].get("script") or "").strip()
+            and db["videos"][i].get("ai_status") not in ("working", "writing")]
+    for vid in todo:
+        update(vid, ai_status="working", ai_error=None)
+        AI_POOL.submit(ai_script_job, vid, "")
+    return {"started": len(todo)}
+
+
+@app.post("/api/bulk/voiceover")
+def bulk_voiceover(body: VoiceReq):
+    """Voiceover for every clip that has a commentary but no up-to-date voiceover."""
+    if not voice.key():
+        raise HTTPException(400, "Add ELEVENLABS_API_KEY in Render to make voiceovers.")
+    voice_ref = re.sub(r"[^A-Za-z0-9:]", "", body.voice_id) or voice.DEFAULT_VOICE
+    style = body.style if body.style in voice.STYLES else "sample"
+    quality = body.quality if body.quality in voice.QUALITIES else "match"
+    db = load()
+    todo = [i for i in db["order"] if (db["videos"][i].get("script") or "").strip()
+            and not has_vo(db["videos"][i]) and db["videos"][i].get("vo_status") != "working"]
+    if todo and voice_ref.startswith("lib:"):
+        try:
+            resolve_voice(voice_ref, body.voice_name)  # add the library voice once, before the parallel run
+        except Exception as e:  # noqa: BLE001
+            raise HTTPException(502, str(e)) from e
+    for vid in todo:
+        update(vid, vo_status="working", vo_error=None, voice_id=voice_ref, voice_name=body.voice_name[:60],
+               vo_style=style, vo_quality=quality)
+        VO_POOL.submit(voiceover_job, vid, voice_ref, body.voice_name, style, quality)
+    return {"started": len(todo)}
+
+
 TEST_CACHE = DATA / "voice_tests"
 
 
