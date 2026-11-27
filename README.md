@@ -8,12 +8,17 @@ A web app for making commentary videos from TikTok videos and Instagram Reels.
 
 Use it only for videos you own or have permission to use.
 
-## Run on Render
+## Run on Render (free plan)
 
 Click **New > Blueprint** in Render, pick this repo, and fill in:
 
 - `ANTHROPIC_API_KEY`: your key from console.anthropic.com
 - `APP_PASSWORD`: a password for the site (the browser asks for it; any username works)
+
+The free plan has no permanent storage and sleeps after 15 minutes without visits, which wipes the videos.
+Work in one sitting: add your videos, download the Premiere packages, done. Keeping the page open keeps it awake.
+Scripts are written by Claude Sonnet 5.5 by default (cost-efficient). Set `CLAUDE_MODEL` to `claude-haiku-5-5`
+for the cheapest option or `claude-opus-5-5` for the strongest writing.
 
 If downloads fail with a login or "not a bot" message, export `cookies.txt` from that site (instagram.com or tiktok.com) while logged in and upload it with the **Site cookies** button. Uploads from different sites are merged.
 

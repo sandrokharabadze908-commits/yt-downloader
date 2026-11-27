@@ -14,6 +14,7 @@ from pathlib import Path
 from fastapi import BackgroundTasks, FastAPI, File, HTTPException, Request, Response, UploadFile
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
+from starlette.background import BackgroundTask as BgTask
 from pydantic import BaseModel
 
 import premiere
@@ -26,9 +27,14 @@ DB = DATA / "library.json"
 for d in (VIDEOS, EXPORTS):
     d.mkdir(parents=True, exist_ok=True)
 
-MODEL = os.environ.get("CLAUDE_MODEL", "claude-opus-5-5")
+# Sonnet 5.5 is the cost-efficient default (about half the price of Opus). Set CLAUDE_MODEL to change it,
+# e.g. claude-haiku-5-5 for the cheapest option or claude-opus-5-5 for the strongest writing.
+MODEL = os.environ.get("CLAUDE_MODEL", "claude-sonnet-5-5")
 APP_PASSWORD = os.environ.get("APP_PASSWORD", "")
-MAX_FRAMES = int(os.environ.get("MAX_FRAMES", "40"))
+MAX_FRAMES = int(os.environ.get("MAX_FRAMES", "24"))
+# Fast, low-memory H.264 settings so encoding fits on a small free server.
+X264 = ["-c:v", "libx264", "-preset", "veryfast", "-crf", "21", "-pix_fmt", "yuv420p", "-threads", "2"]
+WORK = threading.Lock()
 
 lock = threading.Lock()
 app = FastAPI(title="YT downloader")
@@ -165,7 +171,7 @@ def extract_frames(src: Path, duration: float, folder: Path) -> list[tuple[float
         out = fdir / f"f{i:03d}.jpg"
         try:
             run(["ffmpeg", "-y", "-loglevel", "error", "-ss", str(t), "-i", str(src),
-                 "-frames:v", "1", "-vf", "scale=640:-2", "-q:v", "4", str(out)])
+                 "-frames:v", "1", "-vf", "scale='min(512,iw)':-2", "-q:v", "4", str(out)])
             if out.exists():
                 frames.append((t, out))
         except RuntimeError:
@@ -262,6 +268,11 @@ def clean_segments(segs: list[dict], duration: float) -> list[dict]:
 
 
 def process(vid: str, url: str):
+    with WORK:
+        _process(vid, url)
+
+
+def _process(vid: str, url: str):
     try:
         update(vid, status="downloading", error=None)
         info, src = download(vid, url)
@@ -274,8 +285,7 @@ def process(vid: str, url: str):
             src.replace(final)
         else:
             update(vid, status="converting")
-            run(["ffmpeg", "-y", "-loglevel", "error", "-i", str(src), "-c:v", "libx264", "-preset", "veryfast",
-                 "-crf", "20", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", str(final)])
+            run(["ffmpeg", "-y", "-loglevel", "error", "-i", str(src), *X264, "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", str(final)])
             src.unlink(missing_ok=True)
         update(vid, status="extracting")
         run(["ffmpeg", "-y", "-loglevel", "error", "-i", str(final), "-vn", "-ac", "2", "-ar", "48000",
@@ -461,7 +471,8 @@ def file(vid: str, kind: str):
         p.write_text(premiere.plain(v), encoding="utf-8")
         return FileResponse(p, filename=f"{name}_commentary.txt")
     if kind == "zip":
-        return FileResponse(export_zip([v], f"{name}_premiere"), filename=f"{name}_premiere.zip")
+        z = export_zip([v], f"{name}_premiere")
+        return FileResponse(z, filename=f"{name}_premiere.zip", background=BgTask(z.unlink, missing_ok=True))
     raise HTTPException(404)
 
 
@@ -482,31 +493,68 @@ def export_zip(vs: list[dict], base: str) -> Path:
     return out
 
 
+JOBS: dict[str, dict] = {}
+
+
 @app.post("/api/combine")
-def combine(body: Combine):
+def combine(body: Combine, bg: BackgroundTasks):
     vs = [ready(i) for i in body.ids]
     if not vs:
         raise HTTPException(400, "Pick at least one video.")
-    if len(vs) == 1:
-        v = vs[0]
-        return FileResponse(export_zip([v], safe_name(v["title"]) + "_premiere"),
-                            filename=safe_name(v["title"]) + "_premiere.zip")
+    job = uuid.uuid4().hex[:10]
+    JOBS[job] = {"status": "working", "error": None, "file": None, "name": None}
+    bg.add_task(combine_job, job, vs)
+    return {"job": job}
+
+
+@app.get("/api/jobs/{job}")
+def job_status(job: str):
+    j = JOBS.get(job)
+    if not j:
+        raise HTTPException(404, "This job is gone (the server may have restarted). Please combine again.")
+    return {"status": j["status"], "error": j["error"]}
+
+
+@app.get("/api/jobs/{job}/download")
+def job_download(job: str):
+    j = JOBS.get(job)
+    if not j or j["status"] != "done":
+        raise HTTPException(404, "Not ready")
+    return FileResponse(j["file"], filename=j["name"])
+
+
+def combine_job(job: str, vs: list[dict]):
+    with WORK:  # one heavy ffmpeg job at a time keeps memory low on small servers
+        try:
+            if len(vs) == 1:
+                v = vs[0]
+                name = safe_name(v["title"]) + "_premiere"
+                JOBS[job].update(file=export_zip([v], name), name=name + ".zip", status="done")
+                return
+            JOBS[job].update(file=build_combined(vs), name="combined_premiere.zip", status="done")
+        except Exception as e:  # noqa: BLE001
+            JOBS[job].update(status="error", error=str(e)[-600:])
+
+
+def build_combined(vs: list[dict]) -> Path:
+    # Pick the canvas from the clips: mostly vertical (Reels/TikTok) -> 1080x1920, otherwise 1920x1080.
+    vertical = sum(1 for v in vs if (v.get("height") or 0) > (v.get("width") or 0)) * 2 >= len(vs)
+    W, H = (1080, 1920) if vertical else (1920, 1080)
     work = EXPORTS / f"combine_{uuid.uuid4().hex[:8]}"
     work.mkdir()
     try:
-        # Normalise every clip to 1920x1080 / 30fps / 48kHz so they join cleanly.
+        fit = (f"[0:v]scale={W}:{H}:force_original_aspect_ratio=decrease,pad={W}:{H}:(ow-iw)/2:(oh-ih)/2,"
+               f"setsar=1,fps=30,format=yuv420p[v];")
         parts = []
         for i, v in enumerate(vs):
             p = work / f"p{i}.mp4"
-            run(["ffmpeg", "-y", "-loglevel", "error", "-i", str(VIDEOS / v["id"] / "video.mp4"),
+            src = VIDEOS / v["id"] / "video.mp4"
+            audio = ("[0:a]aresample=48000,aformat=channel_layouts=stereo[a0];[a0][1:a]amix=inputs=2:duration=first:normalize=0[a]"
+                     if has_audio(src) else "[1:a]anull[a]")
+            run(["ffmpeg", "-y", "-loglevel", "error", "-i", str(src),
                  "-f", "lavfi", "-t", str(v["duration"]), "-i", "anullsrc=r=48000:cl=stereo",
-                 "-filter_complex",
-                 "[0:v]scale=1920:1080:force_original_aspect_ratio=decrease,pad=1920:1080:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=30,format=yuv420p[v];"
-                 "[0:a]aresample=48000,aformat=channel_layouts=stereo[a0];[a0][1:a]amix=inputs=2:duration=first:normalize=0[a]"
-                 if has_audio(VIDEOS / v["id"] / "video.mp4") else
-                 "[0:v]scale=1920:1080:force_original_aspect_ratio=decrease,pad=1920:1080:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=30,format=yuv420p[v];[1:a]anull[a]",
-                 "-map", "[v]", "-map", "[a]", "-c:v", "libx264", "-preset", "veryfast", "-crf", "20",
-                 "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-t", str(v["duration"]), str(p)])
+                 "-filter_complex", fit + audio, "-map", "[v]", "-map", "[a]",
+                 *X264, "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-t", str(v["duration"]), str(p)])
             parts.append(p)
         lst = work / "list.txt"
         lst.write_text("".join(f"file '{p.name}'\n" for p in parts))
@@ -523,7 +571,7 @@ def combine(body: Combine):
             plain_parts.append(premiere.plain(v, offset))
             offset += d
         combo = {"id": "", "title": "Combined", "headline": "Combined commentary", "segments": segs,
-                 "duration": cp["duration"], "width": 1920, "height": 1080, "fps": 30}
+                 "duration": cp["duration"], "width": W, "height": H, "fps": 30}
         out = EXPORTS / f"{uuid.uuid4().hex[:8]}_combined_premiere.zip"
         with zipfile.ZipFile(out, "w", zipfile.ZIP_STORED) as z:
             z.write(work / "combined.mp4", "Media/combined.mp4")
@@ -532,7 +580,7 @@ def combine(body: Combine):
             z.writestr("Scripts/combined_commentary.txt", "\n\n".join(plain_parts))
             z.writestr("combined_timeline.xml", premiere.xmeml("Combined", [(combo, "combined.mp4", "combined.wav")]))
             z.writestr("READ_ME_FIRST.txt", premiere.README)
-        return FileResponse(out, filename="combined_premiere.zip")
+        return out
     finally:
         shutil.rmtree(work, ignore_errors=True)
 

@@ -187,9 +187,14 @@ $("#combineBtn").onclick = async () => {
   if (!ids.length) return alertBox("Tick at least one ready video first.");
   const btn = $("#combineBtn"); btn.disabled = true; btn.textContent = "Combining… this can take a few minutes";
   try {
-    const r = await api("/api/combine", { method: "POST", body: JSON.stringify({ ids }) });
-    const blob = await r.blob(), a = document.createElement("a");
-    a.href = URL.createObjectURL(blob); a.download = ids.length > 1 ? "combined_premiere.zip" : "premiere.zip"; a.click();
+    const { job } = await (await api("/api/combine", { method: "POST", body: JSON.stringify({ ids }) })).json();
+    while (true) {
+      await new Promise(r => setTimeout(r, 3000));
+      const j = await (await api(`/api/jobs/${job}`)).json();
+      if (j.status === "error") throw new Error(j.error);
+      if (j.status === "done") break;
+    }
+    location.href = `/api/jobs/${job}/download`;
     alertBox("Done. Your combined Premiere package is downloading.");
   } catch (e) { alertBox("Combining failed: " + e.message); }
   btn.disabled = false; btn.textContent = "Combine selected into one file";
@@ -209,6 +214,7 @@ $("#cookiesFile").onchange = async e => {
 };
 
 refresh();
+// Polling also keeps a free server awake while this page is open.
 setInterval(() => { if (!document.querySelector(".script textarea:focus, .script input:focus")) refresh(); }, 4000);
 </script>
 </body>
