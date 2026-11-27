@@ -1,0 +1,214 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>YT downloader</title>
+<style>
+  :root { --bg:#0f1115; --card:#181b22; --line:#2a2f3a; --text:#e8eaf0; --muted:#9aa1b2; --accent:#ff4d4d; --ok:#3ecf8e; --warn:#f5b041; }
+  * { box-sizing:border-box; }
+  body { margin:0; font:15px/1.5 system-ui,-apple-system,Segoe UI,Roboto,sans-serif; background:var(--bg); color:var(--text); }
+  header { padding:20px 24px; border-bottom:1px solid var(--line); display:flex; align-items:center; gap:12px; flex-wrap:wrap; }
+  header h1 { margin:0; font-size:20px; } header h1 span { color:var(--accent); }
+  header .sub { color:var(--muted); font-size:13px; }
+  main { max-width:1100px; margin:0 auto; padding:24px; }
+  .add { display:flex; gap:8px; margin-bottom:12px; }
+  input[type=text], textarea { width:100%; background:var(--card); border:1px solid var(--line); color:var(--text); border-radius:8px; padding:10px 12px; font:inherit; }
+  textarea { resize:vertical; }
+  button, .btn { background:#2a2f3a; color:var(--text); border:1px solid var(--line); border-radius:8px; padding:9px 14px; font:inherit; cursor:pointer; text-decoration:none; display:inline-block; white-space:nowrap; }
+  button:hover, .btn:hover { border-color:#4a5163; }
+  .primary { background:var(--accent); border-color:var(--accent); color:#fff; font-weight:600; }
+  .small { padding:5px 10px; font-size:13px; }
+  .bar { display:flex; gap:8px; align-items:center; flex-wrap:wrap; margin:16px 0; }
+  .notice { background:#2b2412; border:1px solid #5c4a1c; color:#f3dca0; padding:10px 14px; border-radius:8px; margin-bottom:12px; font-size:14px; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:12px; margin-bottom:14px; overflow:hidden; }
+  .row { display:flex; gap:14px; padding:14px; align-items:flex-start; }
+  .thumb { width:160px; aspect-ratio:16/9; object-fit:cover; border-radius:8px; background:#222; flex:none; }
+  .info { flex:1; min-width:0; }
+  .title { font-weight:600; overflow-wrap:anywhere; }
+  .meta { color:var(--muted); font-size:13px; }
+  .status { font-size:12px; font-weight:600; padding:2px 8px; border-radius:20px; display:inline-block; margin-top:4px; }
+  .s-ready { background:#143a2a; color:var(--ok); } .s-error { background:#3a1616; color:#ff8a8a; } .s-busy { background:#3a2e14; color:var(--warn); }
+  .err { color:#ff8a8a; font-size:13px; margin-top:6px; white-space:pre-wrap; }
+  .side { display:flex; flex-direction:column; gap:6px; align-items:flex-end; }
+  .downloads { display:flex; gap:6px; flex-wrap:wrap; margin-top:8px; }
+  details { border-top:1px solid var(--line); }
+  summary { padding:10px 14px; cursor:pointer; color:var(--muted); }
+  .script { padding:0 14px 14px; }
+  .seg { display:grid; grid-template-columns:150px 1fr 30px; gap:8px; margin-bottom:6px; align-items:start; }
+  .seg .t { display:flex; gap:4px; } .seg .t input { padding:6px; font-size:13px; }
+  .seg textarea { min-height:40px; padding:6px 10px; }
+  .headline { font-size:17px; font-weight:600; margin:4px 0 10px; }
+  label.chk { display:flex; align-items:center; gap:6px; }
+  .empty { text-align:center; color:var(--muted); padding:40px; border:1px dashed var(--line); border-radius:12px; }
+  @media (max-width:700px) { .row { flex-direction:column; } .thumb { width:100%; } .side { align-items:stretch; } .seg { grid-template-columns:1fr; } }
+  .spin { display:inline-block; width:10px; height:10px; border:2px solid currentColor; border-right-color:transparent; border-radius:50%; animation:r 0.8s linear infinite; vertical-align:-1px; margin-right:4px; }
+  @keyframes r { to { transform:rotate(360deg); } }
+</style>
+</head>
+<body>
+<header>
+  <h1><span>&#9654;</span> YT downloader</h1>
+  <div class="sub">Add videos one by one. Each gets an entertaining commentary script and a Premiere Pro export.</div>
+</header>
+<main>
+  <div id="notices"></div>
+  <form class="add" id="addForm">
+    <input type="text" id="url" placeholder="Paste a YouTube link, e.g. https://www.youtube.com/watch?v=..." autocomplete="off">
+    <button class="primary" type="submit">Add video</button>
+  </form>
+  <div class="meta">Only download videos you own or have permission to use. YouTube's terms don't allow downloading most videos.</div>
+
+  <div class="bar">
+    <button id="combineBtn" class="primary">Combine selected into one file</button>
+    <span class="meta" id="combineMsg">Tick the videos to combine. They're joined in the order shown.</span>
+    <span style="flex:1"></span>
+    <button id="cookiesBtn" class="small">YouTube cookies</button>
+    <input type="file" id="cookiesFile" accept=".txt" hidden>
+  </div>
+  <div id="list"></div>
+</main>
+<script>
+const $ = s => document.querySelector(s);
+let videos = [], openScripts = new Set(), dirty = new Set(), state = {};
+const BUSY = { queued:"Waiting", downloading:"Downloading", converting:"Converting for Premiere", extracting:"Preparing", writing:"Writing commentary" };
+
+async function api(path, opts = {}) {
+  const r = await fetch(path, { headers: { "Content-Type": "application/json" }, ...opts });
+  if (!r.ok) { let m = r.statusText; try { m = (await r.json()).detail || m; } catch {} throw new Error(m); }
+  return r;
+}
+const fmt = s => { s = Math.round(s || 0); return `${Math.floor(s/60)}:${String(s%60).padStart(2,"0")}`; };
+const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({ "&":"&amp;", "<":"&lt;", ">":"&gt;", '"':"&quot;" }[c]));
+
+async function refresh() {
+  try {
+    const d = await (await api("/api/videos")).json();
+    state = d; videos = d.videos; render();
+  } catch (e) { console.log(e); }
+}
+
+function render() {
+  const n = [];
+  if (!state.ai_ready) n.push(`<div class="notice">The AI key isn't set up yet, so scripts can't be written. Add <b>ANTHROPIC_API_KEY</b> in the hosting settings.</div>`);
+  if (videos.some(v => v.status === "error" && /sign in|bot|cookies/i.test(v.error || "")) && !state.cookies)
+    n.push(`<div class="notice">YouTube is asking this server to prove it isn't a bot. Upload a cookies file with the <b>YouTube cookies</b> button, then press Retry.</div>`);
+  $("#notices").innerHTML = n.join("");
+  $("#cookiesBtn").textContent = state.cookies ? "YouTube cookies: added ✓" : "YouTube cookies";
+  const list = $("#list");
+  if (!videos.length) { list.innerHTML = `<div class="empty">No videos yet. Paste a link above to get started.</div>`; return; }
+  // keep checkboxes and open editors while re-rendering
+  const checked = new Set([...document.querySelectorAll(".pick:checked")].map(c => c.dataset.id));
+  const kept = {};
+  dirty.forEach(id => { const el = document.getElementById("sc-" + id); if (el) kept[id] = [...el.childNodes]; });
+  list.innerHTML = videos.map((v, i) => card(v, i, checked)).join("");
+  for (const id in kept) { const el = document.getElementById("sc-" + id); if (el) el.replaceChildren(...kept[id]); }
+}
+
+function card(v, i, checked) {
+  const busy = BUSY[v.status];
+  const badge = v.status === "ready" ? `<span class="status s-ready">Ready</span>`
+    : v.status === "error" ? `<span class="status s-error">Problem</span>`
+    : `<span class="status s-busy"><span class="spin"></span>${busy || v.status}…</span>`;
+  const dl = v.status === "ready" ? `<div class="downloads">
+      <a class="btn small primary" href="/api/videos/${v.id}/file/zip">Premiere package (.zip)</a>
+      <a class="btn small" href="/api/videos/${v.id}/file/video">Video</a>
+      <a class="btn small" href="/api/videos/${v.id}/file/audio">Audio</a>
+      <a class="btn small" href="/api/videos/${v.id}/file/srt">Captions (.srt)</a>
+      <a class="btn small" href="/api/videos/${v.id}/file/txt">Script (.txt)</a></div>` : "";
+  const script = v.status === "ready" && v.segments ? `
+    <details ${openScripts.has(v.id) ? "open" : ""} ontoggle="toggled('${v.id}', this.open)">
+      <summary>Commentary script (${v.segments.length} lines) · read, edit or rewrite</summary>
+      <div class="script" id="sc-${v.id}">${dirty.has(v.id) ? "" : scriptEditor(v)}</div>
+    </details>` : "";
+  return `<div class="card"><div class="row">
+      ${v.thumbnail ? `<img class="thumb" src="${esc(v.thumbnail)}" alt="">` : `<div class="thumb"></div>`}
+      <div class="info">
+        <label class="chk title"><input type="checkbox" class="pick" data-id="${v.id}" ${checked.has(v.id) ? "checked" : ""} ${v.status !== "ready" ? "disabled" : ""}> ${i + 1}. ${esc(v.title)}</label>
+        <div class="meta">${esc(v.channel || "")}${v.duration ? " · " + fmt(v.duration) : ""}</div>
+        ${badge}
+        ${v.error ? `<div class="err">${esc(v.error)}</div>` : ""}
+        ${dl}
+      </div>
+      <div class="side">
+        ${i > 0 ? `<button class="small" onclick="move('${v.id}',-1)">↑ Up</button>` : ""}
+        ${i < videos.length - 1 ? `<button class="small" onclick="move('${v.id}',1)">↓ Down</button>` : ""}
+        ${v.status === "error" ? `<button class="small" onclick="retry('${v.id}')">Retry</button>` : ""}
+        <button class="small" onclick="del('${v.id}')">Remove</button>
+      </div>
+    </div>${script}</div>`;
+}
+
+function scriptEditor(v) {
+  return `<div class="headline">${esc(v.headline || "")}</div>
+    ${v.segments.map(s => `<div class="seg">
+      <div class="t"><input type="text" value="${s.start}" title="Start (seconds)" oninput="dirty.add('${v.id}')"><input type="text" value="${s.end}" title="End (seconds)" oninput="dirty.add('${v.id}')"></div>
+      <textarea oninput="dirty.add('${v.id}')">${esc(s.text)}</textarea>
+      <button class="small" title="Delete line" onclick="this.parentElement.remove(); dirty.add('${v.id}')">✕</button></div>`).join("")}
+    <div class="bar">
+      <button class="small primary" onclick="saveScript('${v.id}')">Save edits</button>
+      <input type="text" id="ins-${v.id}" placeholder="Optional: how to change it, e.g. more sarcastic, shorter, in Georgian" style="flex:1;min-width:200px">
+      <button class="small" onclick="regen('${v.id}')">Rewrite with AI</button>
+    </div>`;
+}
+
+function toggled(id, open) { open ? openScripts.add(id) : openScripts.delete(id); }
+
+async function saveScript(id) {
+  const box = document.getElementById("sc-" + id);
+  const segments = [...box.querySelectorAll(".seg")].map(r => {
+    const [a, b] = r.querySelectorAll("input"); return { start: +a.value, end: +b.value, text: r.querySelector("textarea").value };
+  });
+  try { await api(`/api/videos/${id}/script`, { method: "PUT", body: JSON.stringify({ segments }) }); dirty.delete(id); refresh(); }
+  catch (e) { alertBox(e.message); }
+}
+async function regen(id) {
+  const instructions = document.getElementById("ins-" + id).value;
+  dirty.delete(id);
+  await api(`/api/videos/${id}/regenerate`, { method: "POST", body: JSON.stringify({ instructions }) }); refresh();
+}
+async function retry(id) { await api(`/api/videos/${id}/retry`, { method: "POST" }); refresh(); }
+async function del(id) { if (!confirm("Remove this video and its files?")) return; await api(`/api/videos/${id}`, { method: "DELETE" }); refresh(); }
+async function move(id, d) {
+  const o = videos.map(v => v.id), i = o.indexOf(id); [o[i], o[i + d]] = [o[i + d], o[i]];
+  await api("/api/order", { method: "PUT", body: JSON.stringify({ order: o }) }); refresh();
+}
+function alertBox(m) { $("#combineMsg").textContent = m; }
+
+$("#addForm").onsubmit = async e => {
+  e.preventDefault();
+  const url = $("#url").value.trim(); if (!url) return;
+  try { await api("/api/videos", { method: "POST", body: JSON.stringify({ url }) }); $("#url").value = ""; refresh(); }
+  catch (err) { alertBox(err.message); }
+};
+
+$("#combineBtn").onclick = async () => {
+  const ids = videos.map(v => v.id).filter(id => document.querySelector(`.pick[data-id="${id}"]`)?.checked);
+  if (!ids.length) return alertBox("Tick at least one ready video first.");
+  const btn = $("#combineBtn"); btn.disabled = true; btn.textContent = "Combining… this can take a few minutes";
+  try {
+    const r = await api("/api/combine", { method: "POST", body: JSON.stringify({ ids }) });
+    const blob = await r.blob(), a = document.createElement("a");
+    a.href = URL.createObjectURL(blob); a.download = ids.length > 1 ? "combined_premiere.zip" : "premiere.zip"; a.click();
+    alertBox("Done. Your combined Premiere package is downloading.");
+  } catch (e) { alertBox("Combining failed: " + e.message); }
+  btn.disabled = false; btn.textContent = "Combine selected into one file";
+};
+
+$("#cookiesBtn").onclick = () => {
+  if (state.cookies && confirm("Cookies are added. Remove them?")) { api("/api/cookies", { method: "DELETE" }).then(refresh); return; }
+  if (!state.cookies) { alertBox("Export cookies.txt from youtube.com with a browser extension like 'Get cookies.txt LOCALLY', then choose the file."); $("#cookiesFile").click(); }
+};
+$("#cookiesFile").onchange = async e => {
+  const f = e.target.files[0]; if (!f) return;
+  const fd = new FormData(); fd.append("file", f);
+  const r = await fetch("/api/cookies", { method: "POST", body: fd });
+  alertBox(r.ok ? "Cookies added. Press Retry on any video that failed." : "That file didn't work. Make sure it's a cookies.txt from youtube.com.");
+  refresh();
+};
+
+refresh();
+setInterval(() => { if (!document.querySelector(".script textarea:focus, .script input:focus")) refresh(); }, 4000);
+</script>
+</body>
+</html>

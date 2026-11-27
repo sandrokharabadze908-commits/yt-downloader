@@ -1,0 +1,531 @@
+"""YouTube Commentary Studio: add videos, get AI commentary scripts, export for Premiere Pro."""
+import base64
+import json
+import os
+import re
+import secrets
+import shutil
+import subprocess
+import threading
+import uuid
+import zipfile
+from pathlib import Path
+
+from fastapi import BackgroundTasks, FastAPI, File, HTTPException, Request, Response, UploadFile
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel
+
+import premiere
+
+DATA = Path(os.environ.get("DATA_DIR", "./data")).resolve()
+VIDEOS = DATA / "videos"
+EXPORTS = DATA / "exports"
+COOKIES = DATA / "cookies.txt"
+DB = DATA / "library.json"
+for d in (VIDEOS, EXPORTS):
+    d.mkdir(parents=True, exist_ok=True)
+
+MODEL = os.environ.get("CLAUDE_MODEL", "claude-opus-5-5")
+APP_PASSWORD = os.environ.get("APP_PASSWORD", "")
+MAX_FRAMES = int(os.environ.get("MAX_FRAMES", "40"))
+
+lock = threading.Lock()
+app = FastAPI(title="YT downloader")
+
+
+@app.middleware("http")
+async def password_gate(request: Request, call_next):
+    """Whole site (page + API) behind one password. Any username works."""
+    if APP_PASSWORD and request.url.path != "/healthz":
+        ok = False
+        h = request.headers.get("authorization", "")
+        if h.startswith("Basic "):
+            try:
+                _, _, pw = base64.b64decode(h[6:]).decode().partition(":")
+                ok = secrets.compare_digest(pw.encode(), APP_PASSWORD.encode())
+            except Exception:  # noqa: BLE001
+                ok = False
+        if not ok:
+            return Response("Password required", status_code=401,
+                            headers={"WWW-Authenticate": 'Basic realm="YT downloader"'})
+    return await call_next(request)
+
+
+# ---------- tiny JSON "database" ----------
+def load() -> dict:
+    if DB.exists():
+        return json.loads(DB.read_text())
+    return {"order": [], "videos": {}}
+
+
+def save(db: dict):
+    tmp = DB.with_suffix(".tmp")
+    tmp.write_text(json.dumps(db, indent=2))
+    tmp.replace(DB)
+
+
+def update(vid: str, **fields):
+    with lock:
+        db = load()
+        if vid in db["videos"]:
+            db["videos"][vid].update(fields)
+            save(db)
+
+
+def get(vid: str) -> dict:
+    db = load()
+    if vid not in db["videos"]:
+        raise HTTPException(404, "Video not found")
+    return db["videos"][vid]
+
+
+def safe_name(s: str) -> str:
+    s = re.sub(r"[^\w\- ]+", "", s).strip().replace(" ", "_")
+    return (s or "video")[:60]
+
+
+# ---------- processing pipeline ----------
+def run(cmd: list[str]):
+    r = subprocess.run(cmd, capture_output=True, text=True)
+    if r.returncode != 0:
+        raise RuntimeError((r.stderr or r.stdout)[-1500:])
+    return r.stdout
+
+
+def probe(path: Path) -> dict:
+    out = run(["ffprobe", "-v", "error", "-print_format", "json", "-show_streams", "-show_format", str(path)])
+    info = json.loads(out)
+    v = next((s for s in info["streams"] if s["codec_type"] == "video"), {})
+    num, den = (v.get("r_frame_rate", "30/1").split("/") + ["1"])[:2]
+    return {
+        "duration": float(info["format"].get("duration", 0)),
+        "width": int(v.get("width", 1920)),
+        "height": int(v.get("height", 1080)),
+        "fps": round(float(num) / float(den or 1), 3) if float(den or 1) else 30.0,
+    }
+
+
+def download(vid: str, url: str):
+    import yt_dlp
+
+    folder = VIDEOS / vid
+    folder.mkdir(exist_ok=True)
+    opts = {
+        "outtmpl": str(folder / "source.%(ext)s"),
+        # H.264 + AAC in MP4 is what Premiere Pro handles best.
+        "format": "bv*[vcodec^=avc1][height<=1080]+ba[ext=m4a]/b[ext=mp4][height<=1080]/bv*[height<=1080]+ba/b",
+        "merge_output_format": "mp4",
+        "writesubtitles": True,
+        "writeautomaticsub": True,
+        "subtitleslangs": ["en.*", "en"],
+        "subtitlesformat": "vtt",
+        "quiet": True,
+        "noprogress": True,
+        "noplaylist": True,
+    }
+    if COOKIES.exists():
+        opts["cookiefile"] = str(COOKIES)
+    with yt_dlp.YoutubeDL(opts) as ydl:
+        info = ydl.extract_info(url, download=True)
+    src = next(p for p in folder.glob("source.*") if p.suffix in (".mp4", ".mkv", ".webm", ".mov"))
+    return info, src
+
+
+def vtt_to_text(folder: Path) -> str:
+    vtts = sorted(folder.glob("*.vtt"))
+    if not vtts:
+        return ""
+    lines, last = [], None
+    cur_time = None
+    for line in vtts[0].read_text(errors="ignore").splitlines():
+        m = re.match(r"(\d+):(\d+):(\d+)\.\d+ -->", line)
+        if m:
+            h, mi, s = map(int, m.groups())
+            cur_time = h * 3600 + mi * 60 + s
+            continue
+        line = re.sub(r"<[^>]+>", "", line).strip()
+        if not line or line == "WEBVTT" or line.startswith(("Kind:", "Language:")) or line == last:
+            continue
+        last = line
+        lines.append(f"[{cur_time or 0}s] {line}")
+    return "\n".join(lines)
+
+
+def extract_frames(src: Path, duration: float, folder: Path) -> list[tuple[float, Path]]:
+    fdir = folder / "frames"
+    shutil.rmtree(fdir, ignore_errors=True)
+    fdir.mkdir()
+    n = max(4, min(MAX_FRAMES, int(duration // 3) or 4))
+    step = duration / n
+    frames = []
+    for i in range(n):
+        t = round(step * i + step / 2, 2)
+        out = fdir / f"f{i:03d}.jpg"
+        try:
+            run(["ffmpeg", "-y", "-loglevel", "error", "-ss", str(t), "-i", str(src),
+                 "-frames:v", "1", "-vf", "scale=640:-2", "-q:v", "4", str(out)])
+            if out.exists():
+                frames.append((t, out))
+        except RuntimeError:
+            pass
+    return frames
+
+
+SCRIPT_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "headline": {"type": "string"},
+        "segments": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "start": {"type": "number"},
+                    "end": {"type": "number"},
+                    "text": {"type": "string"},
+                },
+                "required": ["start", "end", "text"],
+                "additionalProperties": False,
+            },
+        },
+    },
+    "required": ["headline", "segments"],
+    "additionalProperties": False,
+}
+
+SYSTEM = """You are a witty, high-energy video commentator writing voice-over scripts for a YouTube commentary channel.
+You watch footage (given as timestamped frames plus any transcript) and narrate what is happening in an entertaining way:
+playful observations, jokes, reactions, light roasting, and dramatic play-by-play, while staying accurate to what is on screen.
+Rules:
+- Write in English unless told otherwise. Spoken style, short punchy sentences, no stage directions, no emojis, no hashtags.
+- Split the script into timed segments that line up with the moments they describe. Times are in seconds from the start of the video.
+- Segments must be in order, must not overlap, and must stay within the video's duration.
+- Pace for voice-over: about 2.5 spoken words per second of segment length. Leave natural gaps where the original audio should breathe.
+- Each segment should be 1 to 3 sentences so it works as an on-screen caption too.
+- Do not invent details you cannot see or hear. If something is unclear, joke about it rather than make it up.
+- "headline" is a short catchy title for the commentary."""
+
+
+def write_script(vid: str, extra: str = ""):
+    import anthropic
+
+    v = get(vid)
+    folder = VIDEOS / vid
+    frames = sorted((folder / "frames").glob("*.jpg"))
+    times = v.get("frame_times", [])
+    content = []
+    for t, f in zip(times, frames):
+        content.append({"type": "text", "text": f"Frame at {t:.1f}s:"})
+        content.append({"type": "image", "source": {"type": "base64", "media_type": "image/jpeg",
+                                                     "data": base64.standard_b64encode(f.read_bytes()).decode()}})
+    transcript = v.get("transcript") or "(no transcript available; rely on the frames)"
+    content.append({"type": "text", "text": (
+        f"Video title: {v.get('title')}\nChannel: {v.get('channel')}\nDuration: {v['duration']:.1f} seconds\n"
+        f"Description: {(v.get('description') or '')[:1500]}\n\nOriginal transcript (timestamped):\n{transcript}\n\n"
+        + (f"Extra instructions from the editor: {extra}\n\n" if extra else "")
+        + "Write the entertaining commentary script now.")})
+
+    client = anthropic.Anthropic()
+    with client.beta.messages.stream(
+        model=MODEL,
+        max_tokens=32000,
+        system=SYSTEM,
+        betas=["server-side-fallback-2026-07-01"],
+        fallbacks="default",
+        output_config={"effort": "medium", "format": {"type": "json_schema", "schema": SCRIPT_SCHEMA}},
+        messages=[{"role": "user", "content": content}],
+    ) as stream:
+        msg = stream.get_final_message()
+    if msg.stop_reason == "refusal":
+        raise RuntimeError("The AI declined to write a script for this video.")
+    if msg.stop_reason == "max_tokens":
+        raise RuntimeError("The script was too long and got cut off. Try again with shorter instructions.")
+    text = next(b.text for b in msg.content if b.type == "text")
+    data = json.loads(text)
+    segs = clean_segments(data["segments"], v["duration"])
+    return data["headline"], segs
+
+
+def clean_segments(segs: list[dict], duration: float) -> list[dict]:
+    out, prev_end = [], 0.0
+    for s in sorted(segs, key=lambda s: float(s["start"])):
+        start = max(float(s["start"]), prev_end)
+        end = min(float(s["end"]), duration)
+        text = str(s["text"]).strip()
+        if not text or end - start < 0.3:
+            continue
+        out.append({"start": round(start, 2), "end": round(end, 2), "text": text})
+        prev_end = end
+    return out
+
+
+def process(vid: str, url: str):
+    try:
+        update(vid, status="downloading", error=None)
+        info, src = download(vid, url)
+        folder = VIDEOS / vid
+        final = folder / "video.mp4"
+        p = probe(src)
+        # Make sure the file is H.264/AAC MP4 (Premiere-friendly). Re-encode only when needed.
+        codecs = run(["ffprobe", "-v", "error", "-show_entries", "stream=codec_name", "-of", "csv=p=0", str(src)])
+        if src.suffix == ".mp4" and "h264" in codecs and ("aac" in codecs or "audio" not in codecs):
+            src.replace(final)
+        else:
+            update(vid, status="converting")
+            run(["ffmpeg", "-y", "-loglevel", "error", "-i", str(src), "-c:v", "libx264", "-preset", "veryfast",
+                 "-crf", "20", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", str(final)])
+            src.unlink(missing_ok=True)
+        update(vid, status="extracting")
+        run(["ffmpeg", "-y", "-loglevel", "error", "-i", str(final), "-vn", "-ac", "2", "-ar", "48000",
+             "-c:a", "pcm_s16le", str(folder / "audio.wav")])
+        frames = extract_frames(final, p["duration"], folder)
+        update(vid, title=info.get("title") or "Untitled", channel=info.get("uploader") or "",
+               description=info.get("description") or "", thumbnail=info.get("thumbnail"),
+               duration=p["duration"], width=p["width"], height=p["height"], fps=p["fps"],
+               transcript=vtt_to_text(folder), frame_times=[t for t, _ in frames])
+        generate(vid)
+    except Exception as e:  # noqa: BLE001 - shown to the user in the UI
+        update(vid, status="error", error=str(e)[-800:])
+
+
+def generate(vid: str, extra: str = ""):
+    try:
+        update(vid, status="writing", error=None)
+        headline, segs = write_script(vid, extra)
+        update(vid, status="ready", headline=headline, segments=segs)
+    except Exception as e:  # noqa: BLE001
+        update(vid, status="error", error=f"Script writing failed: {str(e)[-700:]}")
+
+
+# ---------- API ----------
+class AddVideo(BaseModel):
+    url: str
+
+
+class Regenerate(BaseModel):
+    instructions: str = ""
+
+
+class Segments(BaseModel):
+    headline: str = ""
+    segments: list[dict]
+
+
+class Order(BaseModel):
+    order: list[str]
+
+
+class Combine(BaseModel):
+    ids: list[str]
+
+
+def public(v: dict) -> dict:
+    return {k: v.get(k) for k in ("id", "url", "status", "error", "title", "channel", "thumbnail", "duration",
+                                   "headline", "segments", "width", "height", "fps")}
+
+
+@app.get("/api/videos")
+def list_videos():
+    db = load()
+    return {"videos": [public(db["videos"][i]) for i in db["order"] if i in db["videos"]],
+            "cookies": COOKIES.exists(), "ai_ready": bool(os.environ.get("ANTHROPIC_API_KEY"))}
+
+
+@app.post("/api/videos")
+def add_video(body: AddVideo, bg: BackgroundTasks):
+    url = body.url.strip()
+    if not re.match(r"^https?://", url):
+        raise HTTPException(400, "Please paste a full link starting with https://")
+    vid = uuid.uuid4().hex[:10]
+    with lock:
+        db = load()
+        db["videos"][vid] = {"id": vid, "url": url, "status": "queued", "title": url}
+        db["order"].append(vid)
+        save(db)
+    bg.add_task(process, vid, url)
+    return public(get(vid))
+
+
+@app.post("/api/videos/{vid}/retry")
+def retry(vid: str, bg: BackgroundTasks):
+    v = get(vid)
+    if (VIDEOS / vid / "video.mp4").exists() and v.get("duration"):
+        bg.add_task(generate, vid)
+    else:
+        bg.add_task(process, vid, v["url"])
+    update(vid, status="queued", error=None)
+    return {"ok": True}
+
+
+@app.post("/api/videos/{vid}/regenerate")
+def regenerate(vid: str, body: Regenerate, bg: BackgroundTasks):
+    get(vid)
+    update(vid, status="queued", error=None)
+    bg.add_task(generate, vid, body.instructions.strip())
+    return {"ok": True}
+
+
+@app.put("/api/videos/{vid}/script")
+def edit_script(vid: str, body: Segments):
+    v = get(vid)
+    segs = clean_segments(body.segments, v.get("duration") or 1e9)
+    update(vid, segments=segs, headline=body.headline or v.get("headline"))
+    return public(get(vid))
+
+
+@app.delete("/api/videos/{vid}")
+def delete(vid: str):
+    with lock:
+        db = load()
+        db["videos"].pop(vid, None)
+        db["order"] = [i for i in db["order"] if i != vid]
+        save(db)
+    shutil.rmtree(VIDEOS / vid, ignore_errors=True)
+    return {"ok": True}
+
+
+@app.put("/api/order")
+def reorder(body: Order):
+    with lock:
+        db = load()
+        known = [i for i in body.order if i in db["videos"]]
+        db["order"] = known + [i for i in db["order"] if i not in known]
+        save(db)
+    return {"ok": True}
+
+
+@app.post("/api/cookies")
+async def upload_cookies(file: UploadFile = File(...)):
+    data = await file.read()
+    if b"youtube.com" not in data and b"# Netscape" not in data:
+        raise HTTPException(400, "That doesn't look like a cookies.txt file.")
+    COOKIES.write_bytes(data)
+    return {"ok": True}
+
+
+@app.delete("/api/cookies")
+def delete_cookies():
+    COOKIES.unlink(missing_ok=True)
+    return {"ok": True}
+
+
+def ready(vid: str) -> dict:
+    v = get(vid)
+    if v.get("status") != "ready":
+        raise HTTPException(400, f"'{v.get('title')}' isn't ready yet.")
+    return v
+
+
+@app.get("/api/videos/{vid}/file/{kind}")
+def file(vid: str, kind: str):
+    v = ready(vid)
+    folder = VIDEOS / vid
+    name = safe_name(v["title"])
+    if kind == "video":
+        return FileResponse(folder / "video.mp4", filename=f"{name}.mp4")
+    if kind == "audio":
+        return FileResponse(folder / "audio.wav", filename=f"{name}.wav")
+    if kind == "srt":
+        p = folder / "script.srt"
+        p.write_text(premiere.srt(v["segments"]), encoding="utf-8")
+        return FileResponse(p, filename=f"{name}_commentary.srt")
+    if kind == "txt":
+        p = folder / "script.txt"
+        p.write_text(premiere.plain(v), encoding="utf-8")
+        return FileResponse(p, filename=f"{name}_commentary.txt")
+    if kind == "zip":
+        return FileResponse(export_zip([v], f"{name}_premiere"), filename=f"{name}_premiere.zip")
+    raise HTTPException(404)
+
+
+def export_zip(vs: list[dict], base: str) -> Path:
+    out = EXPORTS / f"{uuid.uuid4().hex[:8]}_{base}.zip"
+    with zipfile.ZipFile(out, "w", zipfile.ZIP_STORED) as z:
+        items = []
+        for i, v in enumerate(vs, 1):
+            folder = VIDEOS / v["id"]
+            n = f"{i:02d}_{safe_name(v['title'])}" if len(vs) > 1 else safe_name(v["title"])
+            z.write(folder / "video.mp4", f"Media/{n}.mp4")
+            z.write(folder / "audio.wav", f"Media/{n}.wav")
+            z.writestr(f"Captions/{n}_commentary.srt", premiere.srt(v["segments"]))
+            z.writestr(f"Scripts/{n}_commentary.txt", premiere.plain(v))
+            items.append((v, f"{n}.mp4", f"{n}.wav"))
+        z.writestr(f"{base}_timeline.xml", premiere.xmeml(base, items))
+        z.writestr("READ_ME_FIRST.txt", premiere.README)
+    return out
+
+
+@app.post("/api/combine")
+def combine(body: Combine):
+    vs = [ready(i) for i in body.ids]
+    if not vs:
+        raise HTTPException(400, "Pick at least one video.")
+    if len(vs) == 1:
+        v = vs[0]
+        return FileResponse(export_zip([v], safe_name(v["title"]) + "_premiere"),
+                            filename=safe_name(v["title"]) + "_premiere.zip")
+    work = EXPORTS / f"combine_{uuid.uuid4().hex[:8]}"
+    work.mkdir()
+    try:
+        # Normalise every clip to 1920x1080 / 30fps / 48kHz so they join cleanly.
+        parts = []
+        for i, v in enumerate(vs):
+            p = work / f"p{i}.mp4"
+            run(["ffmpeg", "-y", "-loglevel", "error", "-i", str(VIDEOS / v["id"] / "video.mp4"),
+                 "-f", "lavfi", "-t", str(v["duration"]), "-i", "anullsrc=r=48000:cl=stereo",
+                 "-filter_complex",
+                 "[0:v]scale=1920:1080:force_original_aspect_ratio=decrease,pad=1920:1080:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=30,format=yuv420p[v];"
+                 "[0:a]aresample=48000,aformat=channel_layouts=stereo[a0];[a0][1:a]amix=inputs=2:duration=first:normalize=0[a]"
+                 if has_audio(VIDEOS / v["id"] / "video.mp4") else
+                 "[0:v]scale=1920:1080:force_original_aspect_ratio=decrease,pad=1920:1080:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=30,format=yuv420p[v];[1:a]anull[a]",
+                 "-map", "[v]", "-map", "[a]", "-c:v", "libx264", "-preset", "veryfast", "-crf", "20",
+                 "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-t", str(v["duration"]), str(p)])
+            parts.append(p)
+        lst = work / "list.txt"
+        lst.write_text("".join(f"file '{p.name}'\n" for p in parts))
+        run(["ffmpeg", "-y", "-loglevel", "error", "-f", "concat", "-safe", "0", "-i", str(lst), "-c", "copy",
+             "-movflags", "+faststart", str(work / "combined.mp4")])
+        run(["ffmpeg", "-y", "-loglevel", "error", "-i", str(work / "combined.mp4"), "-vn", "-ac", "2", "-ar", "48000",
+             "-c:a", "pcm_s16le", str(work / "combined.wav")])
+        cp = probe(work / "combined.mp4")
+        # Shift each video's script onto the combined timeline using the real part durations.
+        segs, plain_parts, offset = [], [], 0.0
+        for v, p in zip(vs, parts):
+            d = probe(p)["duration"]
+            segs += [{"start": s["start"] + offset, "end": s["end"] + offset, "text": s["text"]} for s in v["segments"]]
+            plain_parts.append(premiere.plain(v, offset))
+            offset += d
+        combo = {"id": "", "title": "Combined", "headline": "Combined commentary", "segments": segs,
+                 "duration": cp["duration"], "width": 1920, "height": 1080, "fps": 30}
+        out = EXPORTS / f"{uuid.uuid4().hex[:8]}_combined_premiere.zip"
+        with zipfile.ZipFile(out, "w", zipfile.ZIP_STORED) as z:
+            z.write(work / "combined.mp4", "Media/combined.mp4")
+            z.write(work / "combined.wav", "Media/combined.wav")
+            z.writestr("Captions/combined_commentary.srt", premiere.srt(segs))
+            z.writestr("Scripts/combined_commentary.txt", "\n\n".join(plain_parts))
+            z.writestr("combined_timeline.xml", premiere.xmeml("Combined", [(combo, "combined.mp4", "combined.wav")]))
+            z.writestr("READ_ME_FIRST.txt", premiere.README)
+        return FileResponse(out, filename="combined_premiere.zip")
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+
+
+def has_audio(p: Path) -> bool:
+    return "audio" in run(["ffprobe", "-v", "error", "-show_entries", "stream=codec_type", "-of", "csv=p=0", str(p)])
+
+
+@app.get("/healthz")
+def healthz():
+    return {"ok": True}
+
+
+# Mark anything that was mid-processing when the server restarted as failed, so it can be retried.
+with lock:
+    _db = load()
+    for _v in _db["videos"].values():
+        if _v.get("status") not in ("ready", "error"):
+            _v["status"], _v["error"] = "error", "The server restarted while this was processing. Press Retry."
+    save(_db)
+
+app.mount("/", StaticFiles(directory=Path(__file__).parent / "static", html=True), name="static")
