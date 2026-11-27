@@ -5,7 +5,8 @@ README = """YT downloader - Premiere Pro export
 ====================================
 
 Folders
-  Media/     The video (.mp4, H.264/AAC) and its audio as a separate 48 kHz WAV.
+  Media/     The video (.mp4, H.264/AAC), its original audio as a 48 kHz WAV, and, if you made one,
+             the AI voiceover (*_voiceover.wav), already timed to match the video.
   Captions/  The commentary script as timed SRT captions.
   Scripts/   The commentary script as plain text with timestamps (for recording your voice-over).
   *_timeline.xml  A ready-made sequence with the video and audio already placed.
@@ -13,7 +14,7 @@ Folders
 Fastest way into Premiere Pro
   1. Unzip this folder somewhere permanent (keep the folder structure).
   2. In Premiere: File > Import, and choose the *_timeline.xml file.
-     A sequence opens with the video on V1 and audio on A1. If Premiere asks
+     A sequence opens with the video on V1, original audio on A1 and the voiceover on A2. If Premiere asks
      where the media is, point it at the Media folder.
   3. File > Import the .srt from Captions/, then drag it onto the sequence.
      It becomes a caption track lined up with the commentary.
@@ -50,15 +51,31 @@ def _rate(fps: float) -> tuple[int, str]:
     return (round(fps), "TRUE" if ntsc else "FALSE")
 
 
-def xmeml(name: str, items: list[tuple[dict, str, str]]) -> str:
-    """items: (video dict, video filename in Media/, audio filename in Media/). Clips are laid end to end."""
+def _aclip(cid: str, fname: str, frames: int, pos: int, rate: str) -> str:
+    return f"""
+          <clipitem id="clip-{cid}">
+            <name>{escape(fname)}</name><duration>{frames}</duration>{rate}
+            <start>{pos}</start><end>{pos + frames}</end><in>0</in><out>{frames}</out>
+            <file id="file-{cid}">
+              <name>{escape(fname)}</name><pathurl>Media/{escape(fname)}</pathurl>{rate}<duration>{frames}</duration>
+              <media><audio><samplecharacteristics><depth>16</depth><samplerate>48000</samplerate></samplecharacteristics>
+              <channelcount>2</channelcount></audio></media>
+            </file>
+            <sourcetrack><mediatype>audio</mediatype><trackindex>1</trackindex></sourcetrack>
+          </clipitem>"""
+
+
+def xmeml(name: str, items: list[tuple]) -> str:
+    """items: (video dict, video file, audio file[, voiceover file]) in Media/. Clips are laid end to end.
+    Original audio goes on A1 and the AI voiceover (if any) on A2."""
     fps = items[0][0].get("fps") or 30
     tb, ntsc = _rate(fps)
     w = items[0][0].get("width") or 1920
     h = items[0][0].get("height") or 1080
     rate = f"<rate><timebase>{tb}</timebase><ntsc>{ntsc}</ntsc></rate>"
-    vclips, aclips, markers, pos = [], [], [], 0
-    for i, (v, vf, af) in enumerate(items, 1):
+    vclips, aclips, voclips, markers, pos = [], [], [], [], 0
+    for i, item in enumerate(items, 1):
+        v, vf, af = item[:3]
         frames = int(round((v.get("duration") or 0) * fps))
         title = escape(v.get("title") or vf)
         vclips.append(f"""
@@ -71,17 +88,9 @@ def xmeml(name: str, items: list[tuple[dict, str, str]]) -> str:
               <audio><channelcount>2</channelcount></audio></media>
             </file>
           </clipitem>""")
-        aclips.append(f"""
-          <clipitem id="clip-a{i}">
-            <name>{escape(af)}</name><duration>{frames}</duration>{rate}
-            <start>{pos}</start><end>{pos + frames}</end><in>0</in><out>{frames}</out>
-            <file id="file-a{i}">
-              <name>{escape(af)}</name><pathurl>Media/{escape(af)}</pathurl>{rate}<duration>{frames}</duration>
-              <media><audio><samplecharacteristics><depth>16</depth><samplerate>48000</samplerate></samplecharacteristics>
-              <channelcount>2</channelcount></audio></media>
-            </file>
-            <sourcetrack><mediatype>audio</mediatype><trackindex>1</trackindex></sourcetrack>
-          </clipitem>""")
+        aclips.append(_aclip(f"a{i}", af, frames, pos, rate))
+        if len(item) > 3 and item[3]:
+            voclips.append(_aclip(f"vo{i}", item[3], frames, pos, rate))
         for s in v.get("segments", []):
             st = pos + int(round(s["start"] * fps))
             markers.append(f"<marker><name>{escape(s['text'][:60])}</name><comment>{escape(s['text'])}</comment>"
@@ -102,7 +111,9 @@ def xmeml(name: str, items: list[tuple[dict, str, str]]) -> str:
       <audio>
         <format><samplecharacteristics><depth>16</depth><samplerate>48000</samplerate></samplecharacteristics></format>
         <track>{''.join(aclips)}
-        </track>
+        </track>{f"""
+        <track>{''.join(voclips)}
+        </track>""" if voclips else ""}
       </audio>
     </media>
   </sequence>

@@ -84,7 +84,7 @@ const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({ "&":"&amp;", "<":"&l
 async function refresh() {
   try {
     const d = await (await api("/api/videos")).json();
-    state = d; videos = d.videos; render();
+    state = d; videos = d.videos; render(); loadVoices();
   } catch (e) { console.log(e); }
 }
 
@@ -115,7 +115,9 @@ function card(v, i, checked) {
       <a class="btn small" href="/api/videos/${v.id}/file/video">Video</a>
       <a class="btn small" href="/api/videos/${v.id}/file/audio">Audio</a>
       <a class="btn small" href="/api/videos/${v.id}/file/srt">Captions (.srt)</a>
-      <a class="btn small" href="/api/videos/${v.id}/file/txt">Script (.txt)</a></div>` : "";
+      <a class="btn small" href="/api/videos/${v.id}/file/txt">Script (.txt)</a>
+      ${v.vo_ready ? `<a class="btn small" href="/api/videos/${v.id}/file/voiceover">Voiceover (.wav)</a>` : ""}</div>
+      ${voiceRow(v)}` : "";
   const script = v.status === "ready" && v.segments ? `
     <details ${openScripts.has(v.id) ? "open" : ""} ontoggle="toggled('${v.id}', this.open)">
       <summary>Commentary script (${v.segments.length} lines) · read, edit or rewrite</summary>
@@ -137,6 +139,33 @@ function card(v, i, checked) {
         <button class="small" onclick="del('${v.id}')">Remove</button>
       </div>
     </div>${script}</div>`;
+}
+
+let voiceList = null;
+async function loadVoices() {
+  if (voiceList || !state.tts_ready) return;
+  voiceList = [];
+  try { voiceList = (await (await api("/api/voices")).json()).voices; render(); } catch (e) { voiceList = null; alertBox("Couldn't load voices: " + e.message); }
+}
+function voiceRow(v) {
+  if (!state.tts_ready) return "";
+  const chars = (v.segments || []).reduce((n, s) => n + s.text.length, 0);
+  const cur = document.getElementById("voice-" + v.id)?.value || v.voice_id || state.default_voice;
+  const opts = (voiceList || []).map(o => `<option value="${o.id}" ${o.id === cur ? "selected" : ""}>${esc(o.name)}</option>`).join("")
+    || `<option value="${cur}">Default voice</option>`;
+  const st = v.vo_status === "working" ? `<span class="status s-busy"><span class="spin"></span>Making voiceover…</span>`
+    : v.vo_status === "error" ? `<span class="err">${esc(v.vo_error)}</span>`
+    : v.vo_stale ? `<span class="meta">Script changed since the last voiceover. Remake it to update.</span>`
+    : v.vo_ready ? `<span class="meta">Voiceover ready, and included in the Premiere package.</span>` : "";
+  return `<div class="downloads" style="align-items:center">
+    <select id="voice-${v.id}" class="btn small">${opts}</select>
+    <button class="small" ${v.vo_status === "working" ? "disabled" : ""} onclick="makeVO('${v.id}')">${v.vo_ready || v.vo_stale ? "Remake voiceover" : "Make voiceover"}</button>
+    <span class="meta">about ${Math.ceil(chars / 2)} ElevenLabs credits (unchanged lines are reused for free)</span> ${st}</div>`;
+}
+async function makeVO(id) {
+  const voice_id = document.getElementById("voice-" + id)?.value || "";
+  try { await api(`/api/videos/${id}/voiceover`, { method: "POST", body: JSON.stringify({ voice_id }) }); refresh(); }
+  catch (e) { alertBox(e.message); }
 }
 
 function scriptEditor(v) {
@@ -215,7 +244,7 @@ $("#cookiesFile").onchange = async e => {
 
 refresh();
 // Polling also keeps a free server awake while this page is open.
-setInterval(() => { if (!document.querySelector(".script textarea:focus, .script input:focus")) refresh(); }, 4000);
+setInterval(() => { if (!document.querySelector(".script textarea:focus, .script input:focus, select:focus")) refresh(); }, 4000);
 </script>
 </body>
 </html>

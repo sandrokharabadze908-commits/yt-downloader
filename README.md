@@ -8,6 +8,14 @@ A web app for making commentary videos from TikTok videos and Instagram Reels.
 
 Use it only for videos you own or have permission to use.
 
+## AI voiceover (optional, ElevenLabs)
+
+Add `ELEVENLABS_API_KEY` in Render (Environment tab) and a **Make voiceover** button appears on each ready video.
+Each script line is spoken by the voice you pick and placed at its time in one WAV the length of the video
+(lines that run long are sped up by at most 25%). The voiceover lands on audio track A2 in the Premiere timeline
+and is included when you combine videos. It uses ElevenLabs' cheapest model (Flash v2.5, about 1 credit per
+2 characters), only runs when you press the button, and reuses lines you haven't changed.
+
 ## Run on Render (free plan)
 
 Click **New > Blueprint** in Render, pick this repo, and fill in:

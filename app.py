@@ -18,6 +18,7 @@ from starlette.background import BackgroundTask as BgTask
 from pydantic import BaseModel
 
 import premiere
+import voice
 
 DATA = Path(os.environ.get("DATA_DIR", "./data")).resolve()
 VIDEOS = DATA / "videos"
@@ -331,9 +332,22 @@ class Combine(BaseModel):
     ids: list[str]
 
 
+def seg_hash(segs) -> str:
+    import hashlib
+    return hashlib.sha1(json.dumps(segs or [], sort_keys=True).encode()).hexdigest()[:12]
+
+
+def has_vo(v: dict) -> bool:
+    """A voiceover exists and still matches the current script."""
+    return (VIDEOS / v["id"] / "voiceover.wav").exists() and v.get("vo_hash") == seg_hash(v.get("segments"))
+
+
 def public(v: dict) -> dict:
-    return {k: v.get(k) for k in ("id", "url", "status", "error", "title", "channel", "thumbnail", "duration",
-                                   "headline", "segments", "width", "height", "fps")}
+    d = {k: v.get(k) for k in ("id", "url", "status", "error", "title", "channel", "thumbnail", "duration",
+                                "headline", "segments", "width", "height", "fps", "vo_status", "vo_error", "voice_id")}
+    d["vo_ready"] = has_vo(v)
+    d["vo_stale"] = (VIDEOS / v["id"] / "voiceover.wav").exists() and not d["vo_ready"]
+    return d
 
 
 def allowed_link(url: str) -> bool:
@@ -355,7 +369,49 @@ def allowed_link(url: str) -> bool:
 def list_videos():
     db = load()
     return {"videos": [public(db["videos"][i]) for i in db["order"] if i in db["videos"]],
-            "cookies": COOKIES.exists(), "ai_ready": bool(os.environ.get("ANTHROPIC_API_KEY"))}
+            "cookies": COOKIES.exists(), "ai_ready": bool(os.environ.get("ANTHROPIC_API_KEY")),
+            "tts_ready": bool(voice.key()), "default_voice": voice.DEFAULT_VOICE}
+
+
+VOICES: list = []
+
+
+@app.get("/api/voices")
+def list_voices():
+    if not voice.key():
+        return {"voices": []}
+    if not VOICES:
+        try:
+            VOICES.extend(voice.voices())
+        except Exception as e:  # noqa: BLE001
+            raise HTTPException(502, str(e)) from e
+    return {"voices": VOICES}
+
+
+class VoiceReq(BaseModel):
+    voice_id: str = ""
+
+
+@app.post("/api/videos/{vid}/voiceover")
+def make_voiceover(vid: str, body: VoiceReq, bg: BackgroundTasks):
+    ready(vid)
+    if not voice.key():
+        raise HTTPException(400, "Add ELEVENLABS_API_KEY in Render to make voiceovers.")
+    vid_voice = re.sub(r"[^A-Za-z0-9]", "", body.voice_id) or voice.DEFAULT_VOICE
+    update(vid, vo_status="working", vo_error=None, voice_id=vid_voice)
+    bg.add_task(voiceover_job, vid, vid_voice)
+    return {"ok": True}
+
+
+def voiceover_job(vid: str, voice_id: str):
+    try:
+        v = get(vid)
+        segs = v["segments"]
+        with WORK:
+            voice.build(segs, v["duration"], VIDEOS / vid, voice_id)
+        update(vid, vo_status="ready", vo_hash=seg_hash(segs))
+    except Exception as e:  # noqa: BLE001
+        update(vid, vo_status="error", vo_error=str(e)[-500:])
 
 
 @app.post("/api/videos")
@@ -462,6 +518,10 @@ def file(vid: str, kind: str):
         return FileResponse(folder / "video.mp4", filename=f"{name}.mp4")
     if kind == "audio":
         return FileResponse(folder / "audio.wav", filename=f"{name}.wav")
+    if kind == "voiceover":
+        if not has_vo(v):
+            raise HTTPException(400, "Make the voiceover first (or remake it after editing the script).")
+        return FileResponse(folder / "voiceover.wav", filename=f"{name}_voiceover.wav")
     if kind == "srt":
         p = folder / "script.srt"
         p.write_text(premiere.srt(v["segments"]), encoding="utf-8")
@@ -487,7 +547,11 @@ def export_zip(vs: list[dict], base: str) -> Path:
             z.write(folder / "audio.wav", f"Media/{n}.wav")
             z.writestr(f"Captions/{n}_commentary.srt", premiere.srt(v["segments"]))
             z.writestr(f"Scripts/{n}_commentary.txt", premiere.plain(v))
-            items.append((v, f"{n}.mp4", f"{n}.wav"))
+            vo = None
+            if has_vo(v):
+                vo = f"{n}_voiceover.wav"
+                z.write(folder / "voiceover.wav", f"Media/{vo}")
+            items.append((v, f"{n}.mp4", f"{n}.wav", vo))
         z.writestr(f"{base}_timeline.xml", premiere.xmeml(base, items))
         z.writestr("READ_ME_FIRST.txt", premiere.README)
     return out
@@ -563,10 +627,23 @@ def build_combined(vs: list[dict]) -> Path:
         run(["ffmpeg", "-y", "-loglevel", "error", "-i", str(work / "combined.mp4"), "-vn", "-ac", "2", "-ar", "48000",
              "-c:a", "pcm_s16le", str(work / "combined.wav")])
         cp = probe(work / "combined.mp4")
+        durs = [probe(p)["duration"] for p in parts]
+        # Combined voiceover: each video's voiceover (or silence) padded to that part's length, joined in order.
+        vo_file = None
+        if any(has_vo(v) for v in vs):
+            cmd, chain = ["ffmpeg", "-y", "-loglevel", "error"], []
+            for i, (v, d) in enumerate(zip(vs, durs)):
+                if has_vo(v):
+                    cmd += ["-i", str(VIDEOS / v["id"] / "voiceover.wav")]
+                else:
+                    cmd += ["-f", "lavfi", "-t", f"{d:.3f}", "-i", "anullsrc=r=48000:cl=stereo"]
+                chain.append(f"[{i}:a]aformat=sample_rates=48000:channel_layouts=stereo,apad,atrim=0:{d:.3f}[p{i}]")
+            chain.append("".join(f"[p{i}]" for i in range(len(vs))) + f"concat=n={len(vs)}:v=0:a=1[out]")
+            vo_file = work / "combined_voiceover.wav"
+            run(cmd + ["-filter_complex", ";".join(chain), "-map", "[out]", "-c:a", "pcm_s16le", str(vo_file)])
         # Shift each video's script onto the combined timeline using the real part durations.
         segs, plain_parts, offset = [], [], 0.0
-        for v, p in zip(vs, parts):
-            d = probe(p)["duration"]
+        for v, d in zip(vs, durs):
             segs += [{"start": s["start"] + offset, "end": s["end"] + offset, "text": s["text"]} for s in v["segments"]]
             plain_parts.append(premiere.plain(v, offset))
             offset += d
@@ -576,9 +653,12 @@ def build_combined(vs: list[dict]) -> Path:
         with zipfile.ZipFile(out, "w", zipfile.ZIP_STORED) as z:
             z.write(work / "combined.mp4", "Media/combined.mp4")
             z.write(work / "combined.wav", "Media/combined.wav")
+            if vo_file:
+                z.write(vo_file, "Media/combined_voiceover.wav")
             z.writestr("Captions/combined_commentary.srt", premiere.srt(segs))
             z.writestr("Scripts/combined_commentary.txt", "\n\n".join(plain_parts))
-            z.writestr("combined_timeline.xml", premiere.xmeml("Combined", [(combo, "combined.mp4", "combined.wav")]))
+            z.writestr("combined_timeline.xml", premiere.xmeml("Combined", [(combo, "combined.mp4", "combined.wav",
+                                                                             "combined_voiceover.wav" if vo_file else None)]))
             z.writestr("READ_ME_FIRST.txt", premiere.README)
         return out
     finally:
@@ -600,6 +680,8 @@ with lock:
     for _v in _db["videos"].values():
         if _v.get("status") not in ("ready", "error"):
             _v["status"], _v["error"] = "error", "The server restarted while this was processing. Press Retry."
+        if _v.get("vo_status") == "working":
+            _v["vo_status"], _v["vo_error"] = "error", "The server restarted. Make the voiceover again."
     save(_db)
 
 app.mount("/", StaticFiles(directory=Path(__file__).parent / "static", html=True), name="static")

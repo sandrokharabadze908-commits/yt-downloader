@@ -11,3 +11,5 @@ services:
         sync: false
       - key: CLAUDE_MODEL
         value: claude-sonnet-5-5
+      - key: ELEVENLABS_API_KEY
+        sync: false
