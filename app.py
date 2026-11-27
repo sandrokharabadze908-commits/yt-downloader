@@ -30,9 +30,9 @@ DB = DATA / "library.json"
 for d in (VIDEOS, EXPORTS):
     d.mkdir(parents=True, exist_ok=True)
 
-# Sonnet 5.5 is the cost-efficient default (about half the price of Opus). Set CLAUDE_MODEL to change it,
-# e.g. claude-haiku-5-5 for the cheapest option or claude-opus-5-5 for the strongest writing.
-MODEL = os.environ.get("CLAUDE_MODEL", "claude-sonnet-5-5")
+# Haiku 5.5: fastest and cheapest, plenty for a 30-word commentary (about a tenth of a cent per clip).
+# Set AI_MODEL to claude-sonnet-5-5 or claude-opus-5-5 for stronger (slower, pricier) writing.
+MODEL = os.environ.get("AI_MODEL", "claude-haiku-5-5")
 APP_PASSWORD = os.environ.get("APP_PASSWORD", "")
 MAX_FRAMES = int(os.environ.get("MAX_FRAMES", "24"))
 # Fast, low-memory H.264 settings so encoding fits on a small free server.
@@ -182,22 +182,54 @@ def embed_url(url: str) -> str | None:
     return None
 
 
-def fetch_info(vid: str, url: str):
-    """Light metadata lookup (title, thumbnail, length). No download. Failure is fine."""
-    try:
+PREVIEW = threading.Semaphore(3)  # small preview downloads can run side by side
+
+
+def fetch_preview(vid: str):
+    """Right after a link is added: read its details and grab a tiny low-res copy (a few MB, no conversion),
+    then make one contact-sheet image of 8 moments. That is all the AI needs, so "AI write" is quick later.
+    Failure is fine here; the AI button will report it."""
+    folder = VIDEOS / vid
+    sheet = folder / "sheet.jpg"
+    if sheet.exists():
+        return
+    with PREVIEW:
+        if sheet.exists():
+            return
         import yt_dlp
 
-        with yt_dlp.YoutubeDL(ydl_opts()) as ydl:
-            info = ydl.extract_info(url, download=False)
-        fields = {"title": (info.get("title") or info.get("description") or "Untitled")[:120],
-                  "channel": info.get("uploader") or "", "thumbnail": info.get("thumbnail"),
-                  "description": info.get("description") or ""}
         v = get(vid)
-        if info.get("duration") and not v.get("prepared"):
-            fields["duration"] = float(info["duration"])
+        folder.mkdir(parents=True, exist_ok=True)
+        for old in folder.glob("preview.*"):
+            old.unlink()
+        opts = ydl_opts(outtmpl=str(folder / "preview.%(ext)s"), format="b/bv*+ba",
+                        format_sort=["+res:480", "ext:mp4"], merge_output_format="mp4")
+        try:
+            with yt_dlp.YoutubeDL(opts) as ydl:
+                info = ydl.extract_info(v["url"], download=True)
+        except Exception as e:
+            raise RuntimeError(friendly_error(str(e))) from e
+        fields = {"channel": info.get("uploader") or "", "thumbnail": info.get("thumbnail"),
+                  "description": info.get("description") or ""}
+        if v.get("title") in (None, "", v["url"]):
+            fields["title"] = (info.get("title") or info.get("description") or "Untitled")[:120]
         if not v.get("embed") and info.get("webpage_url"):
             fields["embed"] = embed_url(info["webpage_url"])
+        src = next((p for p in folder.glob("preview.*") if p.suffix in (".mp4", ".webm", ".mkv", ".mov")), None)
+        if src is None:
+            raise RuntimeError("Couldn't fetch this clip.")
+        dur = probe(src)["duration"] or float(info.get("duration") or 0) or 10.0
+        if not v.get("prepared"):
+            fields["duration"] = dur
+        # One ffmpeg pass: 8 evenly spaced frames, small, tiled 4x2 into a single image.
+        run(["ffmpeg", "-y", "-loglevel", "error", "-threads", "1", "-i", str(src), "-vf",
+             f"fps=8/{max(dur, 1):.3f},scale=300:-2,tile=4x2", "-frames:v", "1", "-q:v", "5", str(sheet)])
         update(vid, **fields)
+
+
+def prefetch(vid: str):
+    try:
+        fetch_preview(vid)
     except Exception:  # noqa: BLE001
         pass
 
@@ -354,18 +386,16 @@ def write_script(vid: str, extra: str = "") -> str:
     import anthropic
 
     v = get(vid)
-    folder = VIDEOS / vid
-    with WORK:
-        pairs = extract_frames(folder / "video.mp4", v["duration"], folder)
-    content = []
-    for t, f in pairs:
-        content.append({"type": "text", "text": f"Frame at {t:.1f}s:"})
-        content.append({"type": "image", "source": {"type": "base64", "media_type": "image/jpeg",
-                                                     "data": base64.standard_b64encode(f.read_bytes()).decode()}})
-    transcript = v.get("transcript") or "(no transcript available; rely on the frames)"
+    sheet = VIDEOS / vid / "sheet.jpg"
+    content = [
+        {"type": "text", "text": "8 moments from the clip, in order (left to right, top row then bottom row):"},
+        {"type": "image", "source": {"type": "base64", "media_type": "image/jpeg",
+                                     "data": base64.standard_b64encode(sheet.read_bytes()).decode()}},
+    ]
+    transcript = v.get("transcript") or "(none; rely on the frames)"
     draft = (v.get("script") or "").strip()
     content.append({"type": "text", "text": (
-        f"Clip title/caption: {v.get('title')}\nCreator: {v.get('channel')}\nLength: {v['duration']:.1f} seconds\n"
+        f"Clip title/caption: {v.get('title')}\nCreator: {v.get('channel')}\nLength: {v.get('duration') or 0:.1f} seconds\n"
         f"Description: {(v.get('description') or '')[:1000]}\n\nTranscript:\n{transcript}\n\n"
         + (f"The editor's own draft (improve it, keep its best idea):\n{draft}\n\n" if draft else "")
         + (f"Extra instructions from the editor: {extra}\n\n" if extra else "")
@@ -374,14 +404,17 @@ def write_script(vid: str, extra: str = "") -> str:
     client = anthropic.Anthropic()
     messages = [{"role": "user", "content": content}]
     for attempt in range(2):
+        extra_args = {}
+        if "haiku" not in MODEL:  # server-side refusal fallback exists for Sonnet/Opus, not Haiku
+            extra_args = {"betas": ["server-side-fallback-2026-07-01"], "fallbacks": "default"}
         with client.beta.messages.stream(
             model=MODEL,
-            max_tokens=8000,
+            max_tokens=4000,
             system=SYSTEM,
-            betas=["server-side-fallback-2026-07-01"],
-            fallbacks="default",
-            output_config={"effort": "medium", "format": {"type": "json_schema", "schema": SCRIPT_SCHEMA}},
+            # A 30-word blurb needs little deliberation: low effort keeps it fast and cheap.
+            output_config={"effort": "low", "format": {"type": "json_schema", "schema": SCRIPT_SCHEMA}},
             messages=messages,
+            **extra_args,
         ) as stream:
             msg = stream.get_final_message()
         if msg.stop_reason == "refusal":
@@ -453,7 +486,7 @@ def caption_segments(v: dict, offset: float) -> list[dict]:
 def ai_script_job(vid: str, extra: str):
     try:
         update(vid, ai_status="working", ai_error=None)
-        prepare(vid)
+        fetch_preview(vid)  # usually already done in the background when the link was added
         update(vid, ai_status="writing")
         update(vid, ai_status="done", script=write_script(vid, extra))
     except Exception as e:  # noqa: BLE001
@@ -542,7 +575,7 @@ def add_video(body: AddVideo, bg: BackgroundTasks):
         db["videos"][vid] = {"id": vid, "url": url, "embed": embed_url(url), "title": url, "script": ""}
         db["order"].append(vid)
         save(db)
-    bg.add_task(fetch_info, vid, url)
+    bg.add_task(prefetch, vid)
     return public(get(vid))
 
 
