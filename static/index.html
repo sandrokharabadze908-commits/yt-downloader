@@ -95,6 +95,8 @@
   </div>
 
   <div class="row" style="margin-bottom:10px">
+    <label class="meta">AI tone</label>
+    <select id="tone" title="The style of the AI commentary"><option value="funny">Funny</option><option value="sarcastic">Sarcastic / deadpan</option><option value="hype">Hype commentator</option><option value="savage">Savage roast</option><option value="wholesome">Wholesome</option></select>
     <button id="bulkAI" class="primary">AI commentary for all clips</button>
     <button id="bulkVO">Voiceover for all clips</button>
     <span class="meta" id="bulkMsg"></span>
@@ -242,7 +244,7 @@ async function genAI(id, el) {
   const ta = el.querySelector(".script");
   if (ta.value.trim() && !confirm("Replace this commentary with an AI version? Your text is used as a starting point.")) return;
   if (dirty.has(id)) await saveScript(id, ta);
-  try { await api(`/api/videos/${id}/ai-script`, { method: "POST", body: JSON.stringify({ instructions: "" }) }); refresh(); }
+  try { await api(`/api/videos/${id}/ai-script`, { method: "POST", body: JSON.stringify({ instructions: "", tone: $("#tone").value }) }); refresh(); }
   catch (e) { msg(`<span class="err">${esc(e.message)}</span>`); }
 }
 async function genVO(id, el) {
@@ -276,9 +278,11 @@ function bulkStatus() {
   $("#bulkMsg").innerHTML = parts.join(" · ");
   return needVO;
 }
+$("#tone").value = localStorage.getItem("ytd-tone") || "funny";
+$("#tone").onchange = () => localStorage.setItem("ytd-tone", $("#tone").value);
 $("#bulkAI").onclick = async () => {
   for (const id of dirty) { const ta = cards.get(id)?.querySelector(".script"); if (ta) await saveScript(id, ta); }
-  try { const r = await (await api("/api/bulk/ai", { method: "POST" })).json(); $("#bulkMsg").innerHTML = spin(`Writing ${r.started} commentaries…`); refresh(); }
+  try { const r = await (await api("/api/bulk/ai", { method: "POST", body: JSON.stringify({ tone: $("#tone").value }) })).json(); $("#bulkMsg").innerHTML = spin(`Writing ${r.started} commentaries…`); refresh(); }
   catch (e) { $("#bulkMsg").innerHTML = `<span class="err">${esc(e.message)}</span>`; }
 };
 $("#bulkVO").onclick = async () => {

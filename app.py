@@ -31,9 +31,9 @@ DB = DATA / "library.json"
 for d in (VIDEOS, EXPORTS):
     d.mkdir(parents=True, exist_ok=True)
 
-# Haiku 5.5: fastest and cheapest, plenty for a 30-word commentary (about a tenth of a cent per clip).
-# Set AI_MODEL to claude-sonnet-5-5 or claude-opus-5-5 for stronger (slower, pricier) writing.
-MODEL = os.environ.get("AI_MODEL", "claude-haiku-5-5")
+# Sonnet 5.5: much funnier writing than Haiku, still quick at low effort and under a cent per clip.
+# Set AI_MODEL to claude-haiku-5-5 (cheapest) or claude-opus-5-5 (strongest) to change it.
+MODEL = os.environ.get("AI_MODEL", "claude-sonnet-5-5")
 APP_PASSWORD = os.environ.get("APP_PASSWORD", "")
 MAX_FRAMES = int(os.environ.get("MAX_FRAMES", "24"))
 # Fast, low-memory H.264 settings so encoding fits on a small free server.
@@ -422,6 +422,7 @@ def extract_frames(src: Path, duration: float, folder: Path) -> list[tuple[float
 
 
 MAX_WORDS = 30
+MIN_WORDS = 20  # below this it rarely sums up the clip
 SCRIPT_SCHEMA = {
     "type": "object",
     "properties": {"commentary": {"type": "string"}},
@@ -429,24 +430,43 @@ SCRIPT_SCHEMA = {
     "additionalProperties": False,
 }
 
-SYSTEM = f"""You write the commentary for a YouTube compilation channel built from TikTok videos and Instagram Reels.
-Each clip plays in full, then your commentary is read as a voiceover right after it.
-You are given frames from the clip (in order) plus any transcript.
+SYSTEM = f"""You are the narrator of a viral YouTube compilation channel built from TikTok videos and Instagram Reels.
+Each clip plays in full, then your line is read as a voiceover right after it, before the next clip.
+Your job: make viewers laugh and keep watching. Think the funniest friend in the group chat, with perfect timing.
 
-Write ONE short, entertaining commentary that sums up what just happened in the clip:
-- 25 to {MAX_WORDS} words. Never more than {MAX_WORDS}.
-- Witty and punchy: a joke, a reaction or a light roast, like a funny friend recapping what everyone just watched.
-- Spoken style. No timestamps, no stage directions, no emojis, no hashtags, no quotation marks around the whole text.
-- Stay true to what is actually in the clip. If something is unclear, joke about that instead of inventing details.
-- ALWAYS write in English. Even if the clip, its caption, transcript, creator or the editor's notes are in another
-  language (for example Georgian or Russian), the commentary must be in natural English, never in the clip's language."""
+Write ONE line for the clip that recaps what just happened, built like a mini stand-up bit:
+1. HOOK: open with a punchy reaction or setup, never a flat description.
+   Good openers: "Sir, that was a load-bearing chair." / "Nobody:" / "Plot twist:" / "Ten out of ten," / "Physics said no."
+   Never start with "In this clip", "This video", "Here we see", "Watch as", "This guy" or "So".
+2. ESCALATE: playful exaggeration, a vivid comparison, or a roast of the situation (never cruel about looks or identity).
+3. PUNCHLINE: end on a twist, callback or unexpected angle. The last few words should land the joke.
+
+Rules:
+- {MIN_WORDS + 5} to {MAX_WORDS} words, in complete sentences. Short, spoken, rhythmic sentences read best aloud.
+- Stay true to what actually happens in the clip. Exaggerate the reaction, not the facts.
+- No emojis, hashtags, stage directions, timestamps or quotation marks around the whole line.
+- ALWAYS write in natural English, even if the clip, caption, transcript or creator uses another language
+  (for example Georgian or Russian).
+
+Examples of the energy wanted (different clips):
+- "Bro trusted that skateboard with his whole life savings of confidence. The skateboard, unfortunately, had other plans. He's fine. His pride is still missing."
+- "Ten out of ten parallel parking. Zero out of ten for which parking lot it was in. Somewhere, a driving instructor just felt a cold breeze."
+- "This cat doesn't knock things off tables. It conducts experiments. Today's result: gravity still works, and the human is still not fast enough."
+"""
+
+TONES = {
+    "funny": "Tone: funny and playful, like a comedian reacting.",
+    "sarcastic": "Tone: dry and sarcastic, deadpan understatement, with a sharp punchline.",
+    "hype": "Tone: hype sports-commentator energy, over-the-top excitement, like the final seconds of a championship.",
+    "wholesome": "Tone: warm and wholesome, still funny, kind teasing, makes people smile.",
+    "savage": "Tone: savage roast energy, ruthless about the situation and the choices made (never about looks or identity).",
+}
 
 
 def word_count(text: str) -> int:
     return len((text or "").split())
 
 
-MIN_WORDS = 20  # below this it rarely sums up the clip
 
 
 def trim_to_sentences(text: str, limit: int = MAX_WORDS) -> str | None:
@@ -484,7 +504,7 @@ def is_english_script(text: str) -> bool:
     return bool(letters) and sum(c.isascii() for c in letters) / len(letters) > 0.9
 
 
-def write_script(vid: str, extra: str = "") -> str:
+def write_script(vid: str, extra: str = "", tone: str = "funny") -> str:
     import anthropic
 
     v = get(vid)
@@ -506,10 +526,16 @@ def write_script(vid: str, extra: str = "") -> str:
         content = [{"type": "text", "text": "No images of the clip are available; use the caption and details."}]
     transcript = v.get("transcript") or "(none; rely on the frames)"
     draft = (v.get("script") or "").strip()
+    db = load()
+    others = "\n".join(f"- {db['videos'][i]['script'].strip()}" for i in db["order"]
+                        if i != vid and (db["videos"][i].get("script") or "").strip())[-1500:]
     content.append({"type": "text", "text": (
         f"Clip title/caption: {v.get('title')}\nCreator: {v.get('channel')}\nLength: {v.get('duration') or 0:.1f} seconds\n"
         f"Description: {(v.get('description') or v.get('caption') or '')[:1000]}\n\nTranscript:\n{transcript}\n\n"
         + (f"The editor's own draft (improve it, keep its best idea):\n{draft}\n\n" if draft else "")
+        + TONES.get(tone, TONES["funny"]) + "\n\n"
+        + (f"Lines already used for other clips in this compilation (don't reuse their openers or jokes):\n{others}\n\n"
+           if others else "")
         + (f"Extra instructions from the editor: {extra}\n\n" if extra else "")
         + f"Write the commentary now, in English, 25 to {MAX_WORDS} words.")})
 
@@ -603,7 +629,7 @@ def caption_segments(v: dict, offset: float) -> list[dict]:
 
 
 # ---------- background actions (all on demand) ----------
-def ai_script_job(vid: str, extra: str):
+def ai_script_job(vid: str, extra: str, tone: str = "funny"):
     try:
         update(vid, ai_status="working", ai_error=None)
         # Usually ready already (it starts when the link is added). Never wait more than 8-12 seconds:
@@ -617,7 +643,7 @@ def ai_script_job(vid: str, extra: str):
                                    if v.get("preview_error") else
                                    "Couldn't get a look at this clip yet. Try again in a moment.")
         update(vid, ai_status="writing")
-        update(vid, ai_status="done", script=write_script(vid, extra))
+        update(vid, ai_status="done", script=write_script(vid, extra, tone))
     except Exception as e:  # noqa: BLE001
         update(vid, ai_status="error", ai_error=str(e)[-700:])
 
@@ -656,6 +682,7 @@ class AddVideo(BaseModel):
 
 class AIReq(BaseModel):
     instructions: str = ""
+    tone: str = "funny"
 
 
 class ScriptReq(BaseModel):
@@ -697,7 +724,7 @@ def list_videos():
     db = load()
     return {"videos": [public(db["videos"][i]) for i in db["order"] if i in db["videos"]],
             "cookies": COOKIES.exists(), "ai_ready": bool(os.environ.get("ANTHROPIC_API_KEY")),
-            "tts_ready": bool(voice.key()), "default_voice": voice.DEFAULT_VOICE,
+            "tts_ready": bool(voice.key()), "tones": list(TONES), "default_voice": voice.DEFAULT_VOICE,
             "styles": {k: s["label"] for k, s in voice.STYLES.items()},
             "qualities": {k: q["label"] for k, q in voice.QUALITIES.items()}}
 
@@ -732,7 +759,7 @@ def ai_script(vid: str, body: AIReq, bg: BackgroundTasks):
     if not os.environ.get("ANTHROPIC_API_KEY"):
         raise HTTPException(400, "Add ANTHROPIC_API_KEY in Render to use AI scripts.")
     update(vid, ai_status="working", ai_error=None)
-    bg.add_task(ai_script_job, vid, body.instructions.strip())
+    bg.add_task(ai_script_job, vid, body.instructions.strip(), body.tone if body.tone in TONES else "funny")
     return {"ok": True}
 
 
@@ -784,7 +811,7 @@ VO_POOL = ThreadPoolExecutor(max_workers=2)   # ElevenLabs allows only a few req
 
 
 @app.post("/api/bulk/ai")
-def bulk_ai():
+def bulk_ai(body: AIReq):
     """AI commentary for every clip that has none yet. Clips you already wrote are left alone."""
     if not os.environ.get("ANTHROPIC_API_KEY"):
         raise HTTPException(400, "Add ANTHROPIC_API_KEY in Render to use AI scripts.")
@@ -793,7 +820,7 @@ def bulk_ai():
             and db["videos"][i].get("ai_status") not in ("working", "writing")]
     for vid in todo:
         update(vid, ai_status="working", ai_error=None)
-        AI_POOL.submit(ai_script_job, vid, "")
+        AI_POOL.submit(ai_script_job, vid, "", body.tone if body.tone in TONES else "funny")
     return {"started": len(todo)}
 
 
