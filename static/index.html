@@ -49,21 +49,21 @@
 <body>
 <header>
   <h1><span>&#9654;</span> YT downloader</h1>
-  <div class="sub">Add videos one by one. Each gets an entertaining commentary script and a Premiere Pro export.</div>
+  <div class="sub">Add YouTube, TikTok or Instagram videos one by one. Each gets an entertaining commentary script and a Premiere Pro export.</div>
 </header>
 <main>
   <div id="notices"></div>
   <form class="add" id="addForm">
-    <input type="text" id="url" placeholder="Paste a YouTube link, e.g. https://www.youtube.com/watch?v=..." autocomplete="off">
+    <input type="text" id="url" placeholder="Paste a YouTube, TikTok or Instagram Reels link" autocomplete="off">
     <button class="primary" type="submit">Add video</button>
   </form>
-  <div class="meta">Only download videos you own or have permission to use. YouTube's terms don't allow downloading most videos.</div>
+  <div class="meta">Only download videos you own or have permission to use. YouTube, TikTok and Instagram don't allow downloading most videos.</div>
 
   <div class="bar">
     <button id="combineBtn" class="primary">Combine selected into one file</button>
     <span class="meta" id="combineMsg">Tick the videos to combine. They're joined in the order shown.</span>
     <span style="flex:1"></span>
-    <button id="cookiesBtn" class="small">YouTube cookies</button>
+    <button id="cookiesBtn" class="small">Site cookies</button>
     <input type="file" id="cookiesFile" accept=".txt" hidden>
   </div>
   <div id="list"></div>
@@ -91,10 +91,10 @@ async function refresh() {
 function render() {
   const n = [];
   if (!state.ai_ready) n.push(`<div class="notice">The AI key isn't set up yet, so scripts can't be written. Add <b>ANTHROPIC_API_KEY</b> in the hosting settings.</div>`);
-  if (videos.some(v => v.status === "error" && /sign in|bot|cookies/i.test(v.error || "")) && !state.cookies)
-    n.push(`<div class="notice">YouTube is asking this server to prove it isn't a bot. Upload a cookies file with the <b>YouTube cookies</b> button, then press Retry.</div>`);
+  if (videos.some(v => v.status === "error" && /sign in|log in|login|bot|cookies|private|rate.?limit/i.test(v.error || "")) && !state.cookies)
+    n.push(`<div class="notice">The site is asking this server to log in or prove it isn't a bot. Upload a cookies file with the <b>Site cookies</b> button, then press Retry.</div>`);
   $("#notices").innerHTML = n.join("");
-  $("#cookiesBtn").textContent = state.cookies ? "YouTube cookies: added ✓" : "YouTube cookies";
+  $("#cookiesBtn").textContent = state.cookies ? "Site cookies: added ✓" : "Site cookies";
   const list = $("#list");
   if (!videos.length) { list.innerHTML = `<div class="empty">No videos yet. Paste a link above to get started.</div>`; return; }
   // keep checkboxes and open editors while re-rendering
@@ -196,14 +196,15 @@ $("#combineBtn").onclick = async () => {
 };
 
 $("#cookiesBtn").onclick = () => {
-  if (state.cookies && confirm("Cookies are added. Remove them?")) { api("/api/cookies", { method: "DELETE" }).then(refresh); return; }
-  if (!state.cookies) { alertBox("Export cookies.txt from youtube.com with a browser extension like 'Get cookies.txt LOCALLY', then choose the file."); $("#cookiesFile").click(); }
+  if (state.cookies && confirm("Cookies are added. Press OK to remove them all, or Cancel to add cookies for another site.")) { api("/api/cookies", { method: "DELETE" }).then(refresh); return; }
+  alertBox("While logged in, export cookies.txt from youtube.com, instagram.com or tiktok.com with a browser extension like 'Get cookies.txt LOCALLY', then choose the file. You can add one file per site.");
+  $("#cookiesFile").click();
 };
 $("#cookiesFile").onchange = async e => {
   const f = e.target.files[0]; if (!f) return;
   const fd = new FormData(); fd.append("file", f);
   const r = await fetch("/api/cookies", { method: "POST", body: fd });
-  alertBox(r.ok ? "Cookies added. Press Retry on any video that failed." : "That file didn't work. Make sure it's a cookies.txt from youtube.com.");
+  alertBox(r.ok ? "Cookies added. Press Retry on any video that failed." : "That file didn't work. Make sure it's a cookies.txt export.");
   refresh();
 };
 

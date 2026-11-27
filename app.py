@@ -113,8 +113,10 @@ def download(vid: str, url: str):
     folder.mkdir(exist_ok=True)
     opts = {
         "outtmpl": str(folder / "source.%(ext)s"),
-        # H.264 + AAC in MP4 is what Premiere Pro handles best.
-        "format": "bv*[vcodec^=avc1][height<=1080]+ba[ext=m4a]/b[ext=mp4][height<=1080]/bv*[height<=1080]+ba/b",
+        # Works for YouTube, TikTok, Instagram Reels and many other sites (anything yt-dlp supports).
+        # Prefer up to 1080p (smaller side, so vertical videos stay sharp) and H.264/AAC, which Premiere handles best.
+        "format": "bv*+ba/b",
+        "format_sort": ["res:1080", "vcodec:h264", "acodec:aac", "ext:mp4:m4a"],
         "merge_output_format": "mp4",
         "writesubtitles": True,
         "writeautomaticsub": True,
@@ -397,10 +399,19 @@ def reorder(body: Order):
 
 @app.post("/api/cookies")
 async def upload_cookies(file: UploadFile = File(...)):
-    data = await file.read()
-    if b"youtube.com" not in data and b"# Netscape" not in data:
+    data = (await file.read()).decode("utf-8", errors="ignore")
+    rows = [l for l in data.splitlines() if l.strip() and not l.startswith("#") and l.count("\t") >= 6]
+    if not rows:
         raise HTTPException(400, "That doesn't look like a cookies.txt file.")
-    COOKIES.write_bytes(data)
+    # Merge with cookies already uploaded, so YouTube, Instagram and TikTok cookies can live side by side.
+    old = COOKIES.read_text().splitlines() if COOKIES.exists() else []
+    merged = {}
+    for l in old + rows:
+        if l.startswith("#") or l.count("\t") < 6:
+            continue
+        f = l.split("\t")
+        merged[(f[0], f[2], f[5])] = l
+    COOKIES.write_text("# Netscape HTTP Cookie File\n" + "\n".join(merged.values()) + "\n")
     return {"ok": True}
 
 
