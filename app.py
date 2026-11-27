@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import threading
 import uuid
+import urllib.parse
 import urllib.request
 import zipfile
 from pathlib import Path
@@ -182,7 +183,84 @@ def embed_url(url: str) -> str | None:
     return None
 
 
-PREVIEW = threading.Semaphore(3)  # small preview downloads can run side by side
+PREVIEW = threading.Semaphore(2)  # small preview downloads side by side (the free server has very little CPU)
+PREVIEW_THREADS: dict[str, threading.Thread] = {}
+UA = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) "
+                    "Chrome/131.0 Safari/537.36"}
+
+
+def _get(url: str, timeout: float = 8) -> bytes:
+    req = urllib.request.Request(url, headers=UA)
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        return r.read(8_000_000)
+
+
+def image_type(b: bytes) -> str | None:
+    if b[:3] == b"\xff\xd8\xff":
+        return "image/jpeg"
+    if b[:8] == b"\x89PNG\r\n\x1a\n":
+        return "image/png"
+    if b[:4] == b"RIFF" and b[8:12] == b"WEBP":
+        return "image/webp"
+    if b[:4] == b"GIF8":
+        return "image/gif"
+    return None
+
+
+def quick_look(vid: str):
+    """A couple of seconds, no yt-dlp: the clip's caption and cover image from the platform's public embed data.
+    Used when the low-res copy is slow or blocked, so AI write never waits long."""
+    v = get(vid)
+    folder = VIDEOS / vid
+    folder.mkdir(parents=True, exist_ok=True)
+    fields, thumb_url = {}, None
+    url = v["url"]
+    try:
+        if "tiktok.com" in url:
+            d = json.loads(_get("https://www.tiktok.com/oembed?url=" + urllib.parse.quote(url, safe="")))
+            fields = {"caption": d.get("title") or "", "channel": d.get("author_name") or ""}
+            thumb_url = d.get("thumbnail_url")
+        else:
+            m = re.search(r"instagram\.com/(?:[\w.]+/)?(?:reel|reels|p|tv)/([\w-]+)", url)
+            if m:
+                html = _get(f"https://www.instagram.com/p/{m.group(1)}/embed/captioned/").decode("utf-8", "ignore")
+                img = re.search(r'class="EmbeddedMediaImage"[^>]*src="([^"]+)"', html) or \
+                    re.search(r'<img[^>]+src="([^"]+)"[^>]*class="EmbeddedMediaImage"', html)
+                thumb_url = img and img.group(1).replace("&amp;", "&")
+                cap = re.search(r'<div class="Caption">(.*?)<div class="CaptionComments">', html, re.S)
+                if cap:
+                    fields["caption"] = re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", cap.group(1))).strip()[:1500]
+                user = re.search(r'class="UsernameText"[^>]*>([^<]+)<', html)
+                if user:
+                    fields["channel"] = user.group(1)
+        if thumb_url:
+            b = _get(thumb_url)
+            if image_type(b):
+                (folder / "cover").write_bytes(b)
+                fields["cover_type"] = image_type(b)
+    except Exception:  # noqa: BLE001
+        pass
+    if fields.get("caption") and v.get("title") in (None, "", url):
+        fields["title"] = fields["caption"][:120]
+    fields = {k: val for k, val in fields.items() if val}
+    if fields:
+        update(vid, **fields)
+
+
+def ensure_preview(vid: str, wait: float = 0) -> bool:
+    """Start the background preview (once) and wait up to `wait` seconds. True if the 8-moment sheet is ready."""
+    sheet = VIDEOS / vid / "sheet.jpg"
+    if sheet.exists():
+        return True
+    with lock:
+        t = PREVIEW_THREADS.get(vid)
+        if t is None or not t.is_alive():
+            t = threading.Thread(target=prefetch, args=(vid,), daemon=True)
+            PREVIEW_THREADS[vid] = t
+            t.start()
+    if wait:
+        t.join(wait)
+    return sheet.exists()
 
 
 def fetch_preview(vid: str):
@@ -228,10 +306,12 @@ def fetch_preview(vid: str):
 
 
 def prefetch(vid: str):
+    if not (VIDEOS / vid / "cover").exists():
+        quick_look(vid)
     try:
         fetch_preview(vid)
-    except Exception:  # noqa: BLE001
-        pass
+    except Exception as e:  # noqa: BLE001
+        update(vid, preview_error=str(e)[-400:])
 
 
 # ---------- preparing a video (download + Premiere-friendly files). Only runs when needed. ----------
@@ -386,17 +466,27 @@ def write_script(vid: str, extra: str = "") -> str:
     import anthropic
 
     v = get(vid)
-    sheet = VIDEOS / vid / "sheet.jpg"
-    content = [
-        {"type": "text", "text": "8 moments from the clip, in order (left to right, top row then bottom row):"},
-        {"type": "image", "source": {"type": "base64", "media_type": "image/jpeg",
-                                     "data": base64.standard_b64encode(sheet.read_bytes()).decode()}},
-    ]
+    sheet, cover = VIDEOS / vid / "sheet.jpg", VIDEOS / vid / "cover"
+    if sheet.exists():
+        content = [
+            {"type": "text", "text": "8 moments from the clip, in order (left to right, top row then bottom row):"},
+            {"type": "image", "source": {"type": "base64", "media_type": "image/jpeg",
+                                         "data": base64.standard_b64encode(sheet.read_bytes()).decode()}},
+        ]
+    elif cover.exists():
+        content = [
+            {"type": "text", "text": "Only the clip's cover image is available (not the full video). Base the "
+                                     "commentary on it and the caption, without claiming details you can't see:"},
+            {"type": "image", "source": {"type": "base64", "media_type": v.get("cover_type") or "image/jpeg",
+                                         "data": base64.standard_b64encode(cover.read_bytes()).decode()}},
+        ]
+    else:
+        content = [{"type": "text", "text": "No images of the clip are available; use the caption and details."}]
     transcript = v.get("transcript") or "(none; rely on the frames)"
     draft = (v.get("script") or "").strip()
     content.append({"type": "text", "text": (
         f"Clip title/caption: {v.get('title')}\nCreator: {v.get('channel')}\nLength: {v.get('duration') or 0:.1f} seconds\n"
-        f"Description: {(v.get('description') or '')[:1000]}\n\nTranscript:\n{transcript}\n\n"
+        f"Description: {(v.get('description') or v.get('caption') or '')[:1000]}\n\nTranscript:\n{transcript}\n\n"
         + (f"The editor's own draft (improve it, keep its best idea):\n{draft}\n\n" if draft else "")
         + (f"Extra instructions from the editor: {extra}\n\n" if extra else "")
         + f"Write the commentary now, in English, 25 to {MAX_WORDS} words.")})
@@ -486,7 +576,16 @@ def caption_segments(v: dict, offset: float) -> list[dict]:
 def ai_script_job(vid: str, extra: str):
     try:
         update(vid, ai_status="working", ai_error=None)
-        fetch_preview(vid)  # usually already done in the background when the link was added
+        # Usually ready already (it starts when the link is added). Never wait more than 8-12 seconds:
+        # after that, write from the clip's cover image and caption instead.
+        if not ensure_preview(vid, wait=8 if (VIDEOS / vid / "cover").exists() else 12):
+            if not (VIDEOS / vid / "cover").exists():
+                quick_look(vid)
+            v = get(vid)
+            if not (VIDEOS / vid / "cover").exists() and not v.get("caption"):
+                raise RuntimeError(friendly_error(v.get("preview_error") or "")
+                                   if v.get("preview_error") else
+                                   "Couldn't get a look at this clip yet. Try again in a moment.")
         update(vid, ai_status="writing")
         update(vid, ai_status="done", script=write_script(vid, extra))
     except Exception as e:  # noqa: BLE001
@@ -575,7 +674,7 @@ def add_video(body: AddVideo, bg: BackgroundTasks):
         db["videos"][vid] = {"id": vid, "url": url, "embed": embed_url(url), "title": url, "script": ""}
         db["order"].append(vid)
         save(db)
-    bg.add_task(prefetch, vid)
+    ensure_preview(vid)
     return public(get(vid))
 
 
@@ -954,5 +1053,15 @@ with lock:
             if _v.get(_k) not in (None, "ready", "done", "error"):
                 _v[_k], _v[_ek] = "error", "The server restarted while this was running. Please try again."
     save(_db)
+
+def _warm_up():
+    """Load yt-dlp once in the background at startup so the first clip doesn't pay for it."""
+    try:
+        import yt_dlp  # noqa: F401
+    except Exception:  # noqa: BLE001
+        pass
+
+
+threading.Thread(target=_warm_up, daemon=True).start()
 
 app.mount("/", StaticFiles(directory=Path(__file__).parent / "static", html=True), name="static")

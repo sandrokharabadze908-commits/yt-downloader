@@ -211,7 +211,7 @@ function patch(el, v, i) {
   const src = v.vo_ready ? `/api/videos/${v.id}/voiceover.wav?h=${v.vo_hash}` : "";
   if (ap.dataset.src !== src) { ap.dataset.src = src; if (src) ap.src = src; else ap.removeAttribute("src"); }
   let st = "";
-  if (aiBusy) st = spin(v.prepared ? "AI is watching and writing…" : "Fetching the clip for the AI…");
+  if (aiBusy) st = spin(v.ai_status === "writing" ? "Writing…" : "Taking a quick look at the clip…");
   else if (v.ai_status === "error") st = `<span class="err">${esc(v.ai_error)}</span>`;
   if (voBusy) st += spin("Making voiceover…");
   else if (v.vo_status === "error") st += `<span class="err">${esc(v.vo_error)}</span>`;
