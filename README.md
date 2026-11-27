@@ -2,25 +2,24 @@
 
 A web app for making commentary videos from TikTok videos and Instagram Reels.
 
-1. Paste TikTok or Instagram Reels links one by one. Other links (including YouTube) are rejected.
-   Adding a link only shows the video on the page (the platform's own player). Nothing is downloaded yet.
-2. Under each video, type your own commentary script, or press **Generate AI script** and Claude watches the
-   video (frames + transcript) and writes an entertaining, timed one. Start a line with `[0:05]` to pin its time;
-   untimed lines are spread across the video.
-3. Press **Generate voiceover** (ElevenLabs, optional) when you want it. Nothing is voiced automatically.
-4. When you're done, press **Download all for Premiere**. The app downloads any videos it doesn't have yet, one
-   by one, then streams a single zip with one folder per video: MP4, WAV audio, voiceover WAV, SRT captions,
-   text script and a Premiere timeline XML. You can also tick videos and combine them into one.
+1. Paste TikTok or Instagram Reels links one by one (other links are rejected). Adding a link only shows the
+   video on the page. Nothing is downloaded yet.
+2. Under each clip, type a short commentary (25-30 words) that sums up what happened, or press
+   **Generate AI commentary**. In the compilation it plays right AFTER the clip.
+3. Press **Generate voiceover** (ElevenLabs, optional) when you want it read out.
+4. Press **Download all for Premiere**. You get `COMPILATION_timeline.xml` (every clip in order, each followed by
+   its voiceover), matching captions and script, plus one folder per clip with its MP4, WAV, voiceover, SRT,
+   text and own timeline. **Combine** instead renders one finished video with the last frame held during
+   each commentary.
 
 Use it only for videos you own or have permission to use.
 
 ## AI voiceover (optional, ElevenLabs)
 
-Add `ELEVENLABS_API_KEY` in Render (Environment tab) and a **Make voiceover** button appears on each ready video.
-Each script line is spoken by the voice you pick and placed at its time in one WAV the length of the video
-(lines that run long are sped up by at most 25%). The voiceover lands on audio track A2 in the Premiere timeline
-and is included when you combine videos. It uses ElevenLabs' cheapest model (Flash v2.5, about 1 credit per
-2 characters), only runs when you press the button, and reuses lines you haven't changed.
+Add `ELEVENLABS_API_KEY` in Render (Environment tab) to turn on **Generate voiceover**. It reads the clip's
+commentary in the voice you pick, using ElevenLabs' cheapest model (Flash v2.5, about 1 credit per 2 characters,
+so roughly 80 credits per commentary). It only runs when you press the button, and the same text and voice
+are never paid for twice.
 
 ## Run on Render (free plan)
 

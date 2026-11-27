@@ -15,7 +15,7 @@
   .add { display:flex; gap:8px; margin-bottom:6px; }
   input[type=text], textarea, select { background:#11141a; border:1px solid var(--line); color:var(--text); border-radius:8px; padding:9px 12px; font:inherit; }
   input[type=text] { width:100%; }
-  textarea { width:100%; resize:vertical; min-height:260px; line-height:1.55; }
+  textarea { width:100%; resize:vertical; min-height:120px; line-height:1.55; font-size:16px; }
   button, .btn { background:#2a2f3a; color:var(--text); border:1px solid var(--line); border-radius:8px; padding:8px 13px; font:inherit; cursor:pointer; text-decoration:none; display:inline-block; white-space:nowrap; }
   button:hover:not(:disabled) { border-color:#4a5163; }
   button:disabled { opacity:.5; cursor:default; }
@@ -44,7 +44,7 @@
 <body>
 <header>
   <h1><span>&#9654;</span> YT downloader</h1>
-  <div class="sub">Paste TikTok or Instagram Reels links, write or generate a commentary script, add a voiceover, then download everything for Premiere Pro.</div>
+  <div class="sub">Paste TikTok or Instagram Reels links. Give each one a short commentary that plays after it, add a voiceover, then download the whole compilation for Premiere Pro.</div>
 </header>
 <main>
   <div id="notices"></div>
@@ -56,7 +56,7 @@
 
   <div class="bar sticky">
     <button id="allBtn" class="primary">Download all for Premiere</button>
-    <button id="combineBtn">Combine ticked into one video</button>
+    <button id="combineBtn" title="Renders one finished video: each clip, then its commentary voiceover over the clip's last frame">Combine ticked into one video</button>
     <span class="meta" id="msg"></span>
     <span style="flex:1"></span>
     <button id="cookiesBtn" class="small">Site cookies</button>
@@ -119,11 +119,12 @@ function build(v) {
     <div class="body">
       <div><div class="pwrap"></div><div class="meta info"></div></div>
       <div>
-        <div class="meta">Script. Type your own, or generate one with AI. To time a line, start it with a timestamp like [0:05].</div>
-        <textarea class="script" placeholder="Write your commentary here…&#10;&#10;[0:00] Okay, what is this man doing with a watermelon?&#10;[0:04] Oh no. Oh no no no."></textarea>
+        <div class="meta">Commentary, read right after this clip in the compilation. Type your own, or let AI write it. Keep it to 25–30 words.</div>
+        <textarea class="script" placeholder="e.g. He really thought the watermelon would lose. Spoiler: the watermelon has never lost. Not once. Not in the history of watermelons."></textarea>
+        <div class="meta words"></div>
         <div class="status sstatus"></div>
         <div class="row">
-          <button class="small primary gen">Generate AI script</button>
+          <button class="small primary gen">Generate AI commentary</button>
           <input type="text" class="ins" placeholder="Optional: style notes, e.g. more sarcastic, shorter, in Georgian">
         </div>
         <div class="section">
@@ -143,7 +144,7 @@ function build(v) {
     </div>`;
   const ta = el.querySelector(".script");
   let timer;
-  ta.oninput = () => { dirty.add(v.id); el.querySelector(".sstatus").innerHTML = `<span class="meta">Saving…</span>`; clearTimeout(timer); timer = setTimeout(() => saveScript(v.id, ta), 800); };
+  ta.oninput = () => { countWords(el); dirty.add(v.id); el.querySelector(".sstatus").innerHTML = `<span class="meta">Saving…</span>`; clearTimeout(timer); timer = setTimeout(() => saveScript(v.id, ta), 800); };
   ta.onblur = () => { if (dirty.has(v.id)) saveScript(v.id, ta); };
   el.querySelector(".gen").onclick = () => genAI(v.id, el);
   el.querySelector(".vo").onclick = () => genVO(v.id, el);
@@ -170,11 +171,12 @@ function patch(el, v, i) {
 
   const ta = el.querySelector(".script");
   if (!dirty.has(v.id) && document.activeElement !== ta && ta.value !== (v.script || "")) ta.value = v.script || "";
+  countWords(el);
 
   const aiBusy = v.ai_status === "working" || v.ai_status === "writing";
   const gen = el.querySelector(".gen");
   gen.disabled = aiBusy || !state.ai_ready;
-  gen.textContent = (v.script || "").trim() ? "Rewrite with AI" : "Generate AI script";
+  gen.textContent = (v.script || "").trim() ? "Rewrite with AI" : "Generate AI commentary";
   const ss = el.querySelector(".sstatus");
   if (!dirty.has(v.id)) ss.innerHTML = v.ai_status === "working" ? spin(v.prepared ? "Starting…" : "Downloading the video so the AI can watch it…")
     : v.ai_status === "writing" ? spin("AI is watching and writing…")
@@ -204,6 +206,11 @@ function patch(el, v, i) {
     : v.prep_status === "error" ? `<span class="err">Download failed: ${esc(v.prep_error)}</span>` : "";
 }
 
+function countWords(el) {
+  const n = el.querySelector(".script").value.trim().split(/\s+/).filter(Boolean).length;
+  el.querySelector(".words").innerHTML = n ? (n > 30 ? `<span class="err">${n} words. Aim for 25–30.</span>` : `${n} words`) : "";
+}
+
 async function saveScript(id, ta) {
   const value = ta.value;
   try {
@@ -214,7 +221,7 @@ async function saveScript(id, ta) {
 }
 async function genAI(id, el) {
   const ta = el.querySelector(".script");
-  if (ta.value.trim() && !confirm("Replace your script with an AI version? Your text will be used as a starting point.")) return;
+  if (ta.value.trim() && !confirm("Replace your commentary with an AI version? Your text is used as a starting point.")) return;
   if (dirty.has(id)) await saveScript(id, ta);
   try { await api(`/api/videos/${id}/ai-script`, { method: "POST", body: JSON.stringify({ instructions: el.querySelector(".ins").value }) }); refresh(); }
   catch (e) { msg(e.message); }

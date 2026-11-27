@@ -1,25 +1,44 @@
-"""Premiere Pro friendly exports: SRT captions, plain-text script, and an FCP7 XML (xmeml) timeline."""
+"""Premiere Pro friendly exports: SRT captions, plain-text commentary, and FCP7 XML (xmeml) timelines.
+
+Layout of every timeline: each clip plays in full (V1 + its own audio on A1), then its commentary
+voiceover plays right after it on A2, then the next clip starts.
+"""
 from xml.sax.saxutils import escape
 
 README = """YT downloader - Premiere Pro export
 ====================================
 
 Folders
-  Media/     The video (.mp4, H.264/AAC), its original audio as a 48 kHz WAV, and, if you made one,
-             the AI voiceover (*_voiceover.wav), already timed to match the video.
-  Captions/  The commentary script as timed SRT captions.
-  Scripts/   The commentary script as plain text with timestamps (for recording your voice-over).
-  *_timeline.xml  A ready-made sequence with the video and audio already placed.
+  Media/     The clip (.mp4, H.264/AAC), its original audio (.wav) and, if you made one,
+             the commentary voiceover (*_voiceover.wav).
+  Captions/  The commentary as SRT captions, timed to appear right after the clip.
+  Scripts/   The commentary as plain text.
+  *_timeline.xml  A ready-made sequence: the clip on V1/A1, then the voiceover on A2 right after it.
 
-Fastest way into Premiere Pro
-  1. Unzip this folder somewhere permanent (keep the folder structure).
-  2. In Premiere: File > Import, and choose the *_timeline.xml file.
-     A sequence opens with the video on V1, original audio on A1 and the voiceover on A2. If Premiere asks
-     where the media is, point it at the Media folder.
-  3. File > Import the .srt from Captions/, then drag it onto the sequence.
-     It becomes a caption track lined up with the commentary.
+In Premiere Pro
+  1. Unzip somewhere permanent (keep the folders).
+  2. File > Import the *_timeline.xml. If Premiere asks where the media is, point it at the Media folder.
+  3. Optional: File > Import the .srt and drag it onto the sequence for on-screen text.
+  The gap on V1 during the commentary is left free for your own footage, a freeze frame or a title card.
+"""
 
-Prefer to build it yourself? Just import the files in Media/ and Captions/.
+README_ALL = """YT downloader - Premiere Pro export (all videos)
+================================================
+
+COMPILATION_timeline.xml  Every clip in order, each followed by its commentary voiceover.
+                          Import this one file into Premiere to get the whole compilation laid out.
+COMPILATION_captions.srt  The commentaries as captions on that same timeline.
+COMPILATION_script.txt    All commentaries in order, as plain text.
+
+Each numbered folder is one clip on its own:
+  Media/     The clip (.mp4), its original audio (.wav) and, if you made one, the voiceover (*_voiceover.wav).
+  Captions/  The commentary as SRT captions (shown right after the clip).
+  Scripts/   The commentary as plain text.
+  *_timeline.xml  That clip followed by its voiceover.
+
+In Premiere: unzip everything, keep the folders, then File > Import COMPILATION_timeline.xml.
+If Premiere asks where the media is, point it at the numbered folders.
+On V1, the gap after each clip is left free for your own footage, a freeze frame or a title card.
 """
 
 
@@ -32,70 +51,44 @@ def ts(sec: float, sep: str = ",") -> str:
 
 
 def srt(segments: list[dict]) -> str:
-    out = []
-    for i, s in enumerate(segments, 1):
-        out.append(f"{i}\n{ts(s['start'])} --> {ts(s['end'])}\n{s['text'].strip()}\n")
-    return "\n".join(out)
+    return "\n".join(f"{i}\n{ts(s['start'])} --> {ts(s['end'])}\n{s['text'].strip()}\n"
+                     for i, s in enumerate(segments, 1))
 
 
-def plain(v: dict, offset: float = 0.0) -> str:
-    head = f"{v.get('headline') or v.get('title')}\nSource: {v.get('title')}"
-    if v.get("url"):
-        head += f" ({v['url']})"
-    body = "\n\n".join(f"[{ts(s['start'] + offset, '.')[:-4]}] {s['text']}" for s in v["segments"])
-    return f"{head}\n\n{body}\n"
+def plain(v: dict) -> str:
+    return f"{v.get('title') or 'Clip'}\n{v.get('url') or ''}\n\n{(v.get('script') or '').strip()}\n"
 
 
 def _rate(fps: float) -> tuple[int, str]:
-    ntsc = abs(fps - round(fps)) > 0.01
-    return (round(fps), "TRUE" if ntsc else "FALSE")
+    return round(fps), "TRUE" if abs(fps - round(fps)) > 0.01 else "FALSE"
 
 
-def _aclip(cid: str, fname: str, frames: int, pos: int, rate: str) -> str:
-    return f"""
-          <clipitem id="clip-{cid}">
-            <name>{escape(fname)}</name><duration>{frames}</duration>{rate}
-            <start>{pos}</start><end>{pos + frames}</end><in>0</in><out>{frames}</out>
-            <file id="file-{cid}">
-              <name>{escape(fname)}</name><pathurl>Media/{escape(fname)}</pathurl>{rate}<duration>{frames}</duration>
-              <media><audio><samplecharacteristics><depth>16</depth><samplerate>48000</samplerate></samplecharacteristics>
-              <channelcount>2</channelcount></audio></media>
-            </file>
-            <sourcetrack><mediatype>audio</mediatype><trackindex>1</trackindex></sourcetrack>
-          </clipitem>"""
-
-
-def xmeml(name: str, items: list[tuple]) -> str:
-    """items: (video dict, video file, audio file[, voiceover file]) in Media/. Clips are laid end to end.
-    Original audio goes on A1 and the AI voiceover (if any) on A2."""
-    fps = items[0][0].get("fps") or 30
+def xmeml(name: str, blocks: list[dict], fps: float = 30, width: int = 1080, height: int = 1920) -> str:
+    """blocks, laid end to end. Each: {title, video, audio, clip_s, voiceover|None, vo_s, comment_s, text}.
+    Paths are relative to the XML file. The clip runs for clip_s, then the commentary for comment_s."""
     tb, ntsc = _rate(fps)
-    w = items[0][0].get("width") or 1920
-    h = items[0][0].get("height") or 1080
     rate = f"<rate><timebase>{tb}</timebase><ntsc>{ntsc}</ntsc></rate>"
-    vclips, aclips, voclips, markers, pos = [], [], [], [], 0
-    for i, item in enumerate(items, 1):
-        v, vf, af = item[:3]
-        frames = int(round((v.get("duration") or 0) * fps))
-        title = escape(v.get("title") or vf)
-        vclips.append(f"""
-          <clipitem id="clip-v{i}">
-            <name>{title}</name><duration>{frames}</duration>{rate}
-            <start>{pos}</start><end>{pos + frames}</end><in>0</in><out>{frames}</out>
-            <file id="file-v{i}">
-              <name>{escape(vf)}</name><pathurl>Media/{escape(vf)}</pathurl>{rate}<duration>{frames}</duration>
-              <media><video><samplecharacteristics>{rate}<width>{w}</width><height>{h}</height></samplecharacteristics></video>
-              <audio><channelcount>2</channelcount></audio></media>
-            </file>
+    f = lambda sec: int(round(sec * fps))  # noqa: E731
+    v1, a1, a2, markers, pos = [], [], [], [], 0
+    for i, b in enumerate(blocks, 1):
+        clip = f(b["clip_s"])
+        v1.append(f"""
+          <clipitem id="v{i}"><name>{escape(b['title'])}</name><duration>{clip}</duration>{rate}
+            <start>{pos}</start><end>{pos + clip}</end><in>0</in><out>{clip}</out>
+            <file id="fv{i}"><name>{escape(b['video'].split('/')[-1])}</name><pathurl>{escape(b['video'])}</pathurl>{rate}<duration>{clip}</duration>
+              <media><video><samplecharacteristics>{rate}<width>{b.get('width') or width}</width><height>{b.get('height') or height}</height></samplecharacteristics></video>
+              <audio><channelcount>2</channelcount></audio></media></file>
           </clipitem>""")
-        aclips.append(_aclip(f"a{i}", af, frames, pos, rate))
-        if len(item) > 3 and item[3]:
-            voclips.append(_aclip(f"vo{i}", item[3], frames, pos, rate))
-        for s in v.get("segments", []):
-            st = pos + int(round(s["start"] * fps))
-            markers.append(f"<marker><name>{escape(s['text'][:60])}</name><comment>{escape(s['text'])}</comment>"
-                           f"<in>{st}</in><out>-1</out></marker>")
-        pos += frames
+        a1.append(_audio(f"a{i}", b["audio"], clip, pos, rate))
+        after = pos + clip
+        if b.get("voiceover"):
+            vo = f(b["vo_s"])
+            a2.append(_audio(f"vo{i}", b["voiceover"], vo, after, rate))
+        if b.get("text"):
+            markers.append(f"<marker><name>Commentary {i}</name><comment>{escape(b['text'])}</comment>"
+                           f"<in>{after}</in><out>-1</out></marker>")
+        pos = after + f(b.get("comment_s") or 0)
+    a2_track = f"\n        <track>{''.join(a2)}\n        </track>" if a2 else ""
     return f"""<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE xmeml>
 <xmeml version="4">
@@ -104,32 +97,27 @@ def xmeml(name: str, items: list[tuple]) -> str:
     {''.join(markers)}
     <media>
       <video>
-        <format><samplecharacteristics>{rate}<width>{w}</width><height>{h}</height><pixelaspectratio>square</pixelaspectratio></samplecharacteristics></format>
-        <track>{''.join(vclips)}
+        <format><samplecharacteristics>{rate}<width>{width}</width><height>{height}</height><pixelaspectratio>square</pixelaspectratio></samplecharacteristics></format>
+        <track>{''.join(v1)}
         </track>
       </video>
       <audio>
         <format><samplecharacteristics><depth>16</depth><samplerate>48000</samplerate></samplecharacteristics></format>
-        <track>{''.join(aclips)}
-        </track>{f"""
-        <track>{''.join(voclips)}
-        </track>""" if voclips else ""}
+        <track>{''.join(a1)}
+        </track>{a2_track}
       </audio>
     </media>
   </sequence>
 </xmeml>
 """
 
-README_ALL = """YT downloader - Premiere Pro export (all videos)
-================================================
 
-Each numbered folder is one video, with the same layout:
-  Media/     The video (.mp4), its original audio (.wav) and, if you made one, the AI voiceover (*_voiceover.wav).
-  Captions/  The script as timed SRT captions (only if the video has a script).
-  Scripts/   The script as plain text with timestamps.
-  *_timeline.xml  A ready-made sequence: video on V1, original audio on A1, voiceover on A2.
-
-In Premiere: unzip everything, then File > Import the *_timeline.xml of each video you want.
-If Premiere asks where the media is, point it at that video's Media folder.
-Import the .srt from Captions/ and drag it onto the sequence for captions.
-"""
+def _audio(cid: str, path: str, frames: int, pos: int, rate: str) -> str:
+    return f"""
+          <clipitem id="{cid}"><name>{escape(path.split('/')[-1])}</name><duration>{frames}</duration>{rate}
+            <start>{pos}</start><end>{pos + frames}</end><in>0</in><out>{frames}</out>
+            <file id="f{cid}"><name>{escape(path.split('/')[-1])}</name><pathurl>{escape(path)}</pathurl>{rate}<duration>{frames}</duration>
+              <media><audio><samplecharacteristics><depth>16</depth><samplerate>48000</samplerate></samplecharacteristics>
+              <channelcount>2</channelcount></audio></media></file>
+            <sourcetrack><mediatype>audio</mediatype><trackindex>1</trackindex></sourcetrack>
+          </clipitem>"""

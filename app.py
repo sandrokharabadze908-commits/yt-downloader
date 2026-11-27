@@ -306,42 +306,44 @@ def extract_frames(src: Path, duration: float, folder: Path) -> list[tuple[float
     return frames
 
 
+MAX_WORDS = 30
 SCRIPT_SCHEMA = {
     "type": "object",
-    "properties": {
-        "headline": {"type": "string"},
-        "segments": {
-            "type": "array",
-            "items": {
-                "type": "object",
-                "properties": {
-                    "start": {"type": "number"},
-                    "end": {"type": "number"},
-                    "text": {"type": "string"},
-                },
-                "required": ["start", "end", "text"],
-                "additionalProperties": False,
-            },
-        },
-    },
-    "required": ["headline", "segments"],
+    "properties": {"commentary": {"type": "string"}},
+    "required": ["commentary"],
     "additionalProperties": False,
 }
 
-SYSTEM = """You are a witty, high-energy video commentator writing voice-over scripts for a commentary channel that reacts to TikTok videos and Instagram Reels.
-You watch footage (given as timestamped frames plus any transcript) and narrate what is happening in an entertaining way:
-playful observations, jokes, reactions, light roasting, and dramatic play-by-play, while staying accurate to what is on screen.
-Rules:
-- Write in English unless told otherwise. Spoken style, short punchy sentences, no stage directions, no emojis, no hashtags.
-- Split the script into timed segments that line up with the moments they describe. Times are in seconds from the start of the video.
-- Segments must be in order, must not overlap, and must stay within the video's duration.
-- Pace for voice-over: about 2.5 spoken words per second of segment length. Leave natural gaps where the original audio should breathe.
-- Each segment should be 1 to 3 sentences so it works as an on-screen caption too.
-- Do not invent details you cannot see or hear. If something is unclear, joke about it rather than make it up.
-- "headline" is a short catchy title for the commentary."""
+SYSTEM = f"""You write the commentary for a YouTube compilation channel built from TikTok videos and Instagram Reels.
+Each clip plays in full, then your commentary is read as a voiceover right after it.
+You are given frames from the clip (in order) plus any transcript.
+
+Write ONE short, entertaining commentary that sums up what just happened in the clip:
+- 25 to {MAX_WORDS} words. Never more than {MAX_WORDS}.
+- Witty and punchy: a joke, a reaction or a light roast, like a funny friend recapping what everyone just watched.
+- Spoken style. No timestamps, no stage directions, no emojis, no hashtags, no quotation marks around the whole text.
+- Stay true to what is actually in the clip. If something is unclear, joke about that instead of inventing details.
+- English unless the editor asks for another language."""
 
 
-def write_script(vid: str, extra: str = ""):
+def word_count(text: str) -> int:
+    return len((text or "").split())
+
+
+def cap_words(text: str, limit: int = MAX_WORDS) -> str:
+    """Hard cap: keep whole sentences that fit, otherwise cut at the limit."""
+    words = text.split()
+    if len(words) <= limit:
+        return text.strip()
+    kept = ""
+    for sent in re.split(r"(?<=[.!?])\s+", text.strip()):
+        if word_count(kept + " " + sent) > limit:
+            break
+        kept = (kept + " " + sent).strip()
+    return kept if word_count(kept) >= 12 else " ".join(words[:limit]).rstrip(",;:") + "."
+
+
+def write_script(vid: str, extra: str = "") -> str:
     import anthropic
 
     v = get(vid)
@@ -349,131 +351,88 @@ def write_script(vid: str, extra: str = ""):
     with WORK:
         pairs = extract_frames(folder / "video.mp4", v["duration"], folder)
     content = []
-    if v.get("script", "").strip():
-        extra = (extra + "\n" if extra else "") + (
-            "The editor already wrote this draft. Use it as a starting point and keep its best ideas:\n" + v["script"])
     for t, f in pairs:
         content.append({"type": "text", "text": f"Frame at {t:.1f}s:"})
         content.append({"type": "image", "source": {"type": "base64", "media_type": "image/jpeg",
                                                      "data": base64.standard_b64encode(f.read_bytes()).decode()}})
     transcript = v.get("transcript") or "(no transcript available; rely on the frames)"
+    draft = (v.get("script") or "").strip()
     content.append({"type": "text", "text": (
-        f"Video title: {v.get('title')}\nChannel: {v.get('channel')}\nDuration: {v['duration']:.1f} seconds\n"
-        f"Description: {(v.get('description') or '')[:1500]}\n\nOriginal transcript (timestamped):\n{transcript}\n\n"
+        f"Clip title/caption: {v.get('title')}\nCreator: {v.get('channel')}\nLength: {v['duration']:.1f} seconds\n"
+        f"Description: {(v.get('description') or '')[:1000]}\n\nTranscript:\n{transcript}\n\n"
+        + (f"The editor's own draft (improve it, keep its best idea):\n{draft}\n\n" if draft else "")
         + (f"Extra instructions from the editor: {extra}\n\n" if extra else "")
-        + "Write the entertaining commentary script now.")})
+        + f"Write the commentary now. 25 to {MAX_WORDS} words.")})
 
     client = anthropic.Anthropic()
-    with client.beta.messages.stream(
-        model=MODEL,
-        max_tokens=32000,
-        system=SYSTEM,
-        betas=["server-side-fallback-2026-07-01"],
-        fallbacks="default",
-        output_config={"effort": "medium", "format": {"type": "json_schema", "schema": SCRIPT_SCHEMA}},
-        messages=[{"role": "user", "content": content}],
-    ) as stream:
-        msg = stream.get_final_message()
-    if msg.stop_reason == "refusal":
-        raise RuntimeError("The AI declined to write a script for this video.")
-    if msg.stop_reason == "max_tokens":
-        raise RuntimeError("The script was too long and got cut off. Try again with shorter instructions.")
-    text = next(b.text for b in msg.content if b.type == "text")
-    data = json.loads(text)
-    segs = clean_segments(data["segments"], v["duration"])
-    return data["headline"], segs
+    messages = [{"role": "user", "content": content}]
+    for attempt in range(2):
+        with client.beta.messages.stream(
+            model=MODEL,
+            max_tokens=8000,
+            system=SYSTEM,
+            betas=["server-side-fallback-2026-07-01"],
+            fallbacks="default",
+            output_config={"effort": "medium", "format": {"type": "json_schema", "schema": SCRIPT_SCHEMA}},
+            messages=messages,
+        ) as stream:
+            msg = stream.get_final_message()
+        if msg.stop_reason == "refusal":
+            raise RuntimeError("The AI declined to write a commentary for this video.")
+        if msg.stop_reason == "max_tokens":
+            raise RuntimeError("The AI response got cut off. Please try again.")
+        text = json.loads(next(b.text for b in msg.content if b.type == "text"))["commentary"].strip()
+        if word_count(text) <= MAX_WORDS + 2 or attempt == 1:
+            return cap_words(text)
+        # Too long: ask once more for a tighter version.
+        messages = messages + [{"role": "assistant", "content": msg.content},
+                               {"role": "user", "content": f"That is {word_count(text)} words. Rewrite it in at most {MAX_WORDS} words."}]
+    return cap_words(text)
 
 
-def clean_segments(segs: list[dict], duration: float) -> list[dict]:
-    out, prev_end = [], 0.0
-    for s in sorted(segs, key=lambda s: float(s["start"])):
-        start = max(float(s["start"]), prev_end)
-        end = min(float(s["end"]), duration)
-        text = str(s["text"]).strip()
-        if not text or end - start < 0.3:
-            continue
-        out.append({"start": round(start, 2), "end": round(end, 2), "text": text})
-        prev_end = end
-    return out
-
-
-
-
-# ---------- script text <-> timed lines ----------
-# The script box is plain text. A line may start with a time like [0:05] to pin it; other lines are spread
-# out over the video in proportion to their length. So a hand-written paragraph works, and so does the AI's
-# timed version.
-TS = re.compile(r"^\s*\[(\d{1,2}):(\d{2}(?:\.\d+)?)\]\s*")
-
-
-def fmt_ts(sec: float) -> str:
-    sec = max(0.0, round(sec, 1))
-    m, s = divmod(sec, 60)
-    whole = abs(s - round(s)) < 0.05
-    return f"[{int(m)}:{int(round(s)):02d}]" if whole else f"[{int(m)}:{int(s):02d}.{int(round((s % 1) * 10)) % 10}]"
-
-
-def segments_to_text(segs: list[dict]) -> str:
-    return "\n".join(f"{fmt_ts(s['start'])} {s['text']}" for s in segs)
-
-
-def text_to_segments(text: str, duration: float | None) -> list[dict]:
-    items = []  # [start or None, text]
-    for raw in (text or "").splitlines():
-        line = raw.strip()
-        if not line:
-            continue
-        m = TS.match(line)
-        if m:
-            items.append([int(m.group(1)) * 60 + float(m.group(2)), line[m.end():].strip()])
-        else:
-            # Split untimed paragraphs into sentences so captions stay short.
-            for sent in re.split(r"(?<=[.!?])\s+", line):
-                if sent.strip():
-                    items.append([None, sent.strip()])
-    items = [i for i in items if i[1]]
-    if not items:
-        return []
-    words = lambda t: max(len(t.split()), 1)  # noqa: E731
-    if not duration:
-        duration = sum(words(t) for _, t in items) / 2.5 + 1
-    if items[0][0] is None:
-        items[0][0] = 0.0
-    # Fill each run of untimed lines between pinned times, proportional to word count.
-    i = 0
-    while i < len(items):
-        j = i + 1
-        while j < len(items) and items[j][0] is None:
-            j += 1
-        t0 = min(items[i][0], duration)
-        t1 = items[j][0] if j < len(items) else duration
-        t1 = max(min(t1, duration), t0)
-        total = sum(words(items[k][1]) for k in range(i, j))
-        acc = t0
-        for k in range(i, j):
-            items[k][0] = acc
-            acc += (t1 - t0) * words(items[k][1]) / total
-        i = j
-    segs = []
-    for k, (start, t) in enumerate(items):
-        nxt = items[k + 1][0] if k + 1 < len(items) else duration
-        # A caption stays up while the line is spoken (about 2.5 words a second) plus a little, never past the next line.
-        end = min(nxt - 0.05, start + words(t) / 2.5 + 1.5)
-        segs.append({"start": start, "end": max(end, start + 0.3), "text": t})
-    return clean_segments(segs, duration)
-
-
-def seg_hash(segs) -> str:
-    return hashlib.sha1(json.dumps(segs or [], sort_keys=True).encode()).hexdigest()[:12]
-
-
-def segments_of(v: dict) -> list[dict]:
-    return text_to_segments(v.get("script") or "", v.get("duration"))
+def vo_key(v: dict) -> str:
+    return hashlib.sha1(f"{v.get('voice_id')}|{(v.get('script') or '').strip()}".encode()).hexdigest()[:12]
 
 
 def has_vo(v: dict) -> bool:
-    """A voiceover exists and still matches the current script."""
-    return (VIDEOS / v["id"] / "voiceover.wav").exists() and v.get("vo_hash") == seg_hash(segments_of(v))
+    """A voiceover exists and still matches the current commentary and voice."""
+    return (VIDEOS / v["id"] / "voiceover.wav").exists() and v.get("vo_hash") == vo_key(v)
+
+
+def commentary_length(v: dict) -> float:
+    """Seconds the commentary takes after the clip: the real voiceover length, or an estimate (2.5 words/s)."""
+    if has_vo(v) and v.get("vo_duration"):
+        return float(v["vo_duration"])
+    words = word_count(v.get("script") or "")
+    return round(words / 2.5 + 0.5, 2) if words else 0.0
+
+
+def caption_segments(v: dict, offset: float) -> list[dict]:
+    """The commentary as captions shown right after the clip (split into two short captions if long)."""
+    text = (v.get("script") or "").strip()
+    if not text:
+        return []
+    dur = commentary_length(v)
+    words = text.split()
+    chunks = [text]
+    if len(words) > 14:
+        # Two captions, split at the sentence (or comma) boundary closest to the middle.
+        pieces = [p for p in re.split(r"(?<=[.!?,;:])\s+", text) if p]
+        best, acc = None, 0
+        for k in range(1, len(pieces)):
+            acc += word_count(pieces[k - 1])
+            if best is None or abs(acc - len(words) / 2) < abs(best[1] - len(words) / 2):
+                best = (k, acc)
+        if best and 0.25 <= best[1] / len(words) <= 0.75:
+            chunks = [" ".join(pieces[: best[0]]), " ".join(pieces[best[0]:])]
+        else:
+            chunks = [" ".join(words[: len(words) // 2]), " ".join(words[len(words) // 2:])]
+    out, t = [], offset
+    for c in chunks:
+        d = dur * word_count(c) / len(words)
+        out.append({"start": round(t, 2), "end": round(t + d, 2), "text": c})
+        t += d
+    return out
 
 
 # ---------- background actions (all on demand) ----------
@@ -482,8 +441,7 @@ def ai_script_job(vid: str, extra: str):
         update(vid, ai_status="working", ai_error=None)
         prepare(vid)
         update(vid, ai_status="writing")
-        headline, segs = write_script(vid, extra)
-        update(vid, ai_status="done", headline=headline, script=segments_to_text(segs))
+        update(vid, ai_status="done", script=write_script(vid, extra))
     except Exception as e:  # noqa: BLE001
         update(vid, ai_status="error", ai_error=str(e)[-700:])
 
@@ -491,14 +449,13 @@ def ai_script_job(vid: str, extra: str):
 def voiceover_job(vid: str, voice_id: str):
     try:
         update(vid, vo_status="working", vo_error=None)
-        prepare(vid)
         v = get(vid)
-        segs = segments_of(v)
-        if not segs:
-            raise RuntimeError("Write or generate a script first.")
+        text = (v.get("script") or "").strip()
+        if not text:
+            raise RuntimeError("Write or generate a commentary first.")
         with WORK:
-            voice.build(segs, v["duration"], VIDEOS / vid, voice_id)
-        update(vid, vo_status="ready", vo_hash=seg_hash(segs))
+            _, dur = voice.build(text, VIDEOS / vid, voice_id)
+        update(vid, vo_status="ready", vo_hash=vo_key({**get(vid), "voice_id": voice_id}), vo_duration=dur)
     except Exception as e:  # noqa: BLE001
         update(vid, vo_status="error", vo_error=str(e)[-500:])
 
@@ -529,12 +486,13 @@ class Ids(BaseModel):
 
 
 def public(v: dict) -> dict:
-    d = {k: v.get(k) for k in ("id", "url", "embed", "title", "channel", "thumbnail", "duration", "headline",
+    d = {k: v.get(k) for k in ("id", "url", "embed", "title", "channel", "thumbnail", "duration",
                                 "script", "prepared", "prep_status", "prep_error", "ai_status", "ai_error",
                                 "vo_status", "vo_error", "voice_id")}
     d["vo_ready"] = has_vo(v)
     d["vo_stale"] = (VIDEOS / v["id"] / "voiceover.wav").exists() and not d["vo_ready"]
-    d["script_chars"] = sum(len(s["text"]) for s in segments_of(v))
+    d["script_chars"] = len((v.get("script") or "").strip())
+    d["words"] = word_count(v.get("script") or "")
     return d
 
 
@@ -689,22 +647,35 @@ class _Sink:
         return out
 
 
+def block(v: dict, prefix: str = "") -> dict:
+    """One clip + its commentary, as placed on a Premiere timeline. Paths relative to the XML."""
+    n = safe_name(v.get("title") or "video")
+    vo = has_vo(v)
+    return {"title": v.get("title") or n, "video": f"{prefix}Media/{n}.mp4", "audio": f"{prefix}Media/{n}.wav",
+            "clip_s": v.get("duration") or 0, "width": v.get("width"), "height": v.get("height"),
+            "voiceover": f"{prefix}Media/{n}_voiceover.wav" if vo else None, "vo_s": v.get("vo_duration") or 0,
+            "comment_s": commentary_length(v), "text": (v.get("script") or "").strip()}
+
+
+def canvas(vs: list[dict]) -> tuple[int, int, float]:
+    vertical = sum(1 for v in vs if (v.get("height") or 0) > (v.get("width") or 0)) * 2 >= len(vs)
+    fps = vs[0].get("fps") or 30 if len(vs) == 1 else 30
+    return (1080, 1920, fps) if vertical else (1920, 1080, fps)
+
+
 def package_entries(v: dict, prefix: str = "") -> list[tuple[str, Path | str]]:
-    """Files for one video's Premiere package: (path in zip, file on disk or text)."""
+    """Files for one clip's Premiere package: (path in zip, file on disk or text)."""
     folder = VIDEOS / v["id"]
     n = safe_name(v.get("title") or "video")
-    segs = segments_of(v)
-    vv = {**v, "segments": segs}
     e: list[tuple[str, Path | str]] = [(f"{prefix}Media/{n}.mp4", folder / "video.mp4"),
                                        (f"{prefix}Media/{n}.wav", folder / "audio.wav")]
-    vo = None
     if has_vo(v):
-        vo = f"{n}_voiceover.wav"
-        e.append((f"{prefix}Media/{vo}", folder / "voiceover.wav"))
-    if segs:
-        e.append((f"{prefix}Captions/{n}_commentary.srt", premiere.srt(segs)))
-        e.append((f"{prefix}Scripts/{n}_commentary.txt", premiere.plain(vv)))
-    e.append((f"{prefix}{n}_timeline.xml", premiere.xmeml(n, [(vv, f"{n}.mp4", f"{n}.wav", vo)])))
+        e.append((f"{prefix}Media/{n}_voiceover.wav", folder / "voiceover.wav"))
+    if (v.get("script") or "").strip():
+        e.append((f"{prefix}Captions/{n}_commentary.srt", premiere.srt(caption_segments(v, v.get("duration") or 0))))
+        e.append((f"{prefix}Scripts/{n}_commentary.txt", premiere.plain(v)))
+    w, h, fps = canvas([v])
+    e.append((f"{prefix}{n}_timeline.xml", premiere.xmeml(n, [block(v)], fps, w, h)))
     return e
 
 
@@ -790,12 +761,20 @@ def job_download(job: str):
 
     def entries():
         db = load()
-        k = 0
-        for vid in j["ids"]:
-            v = db["videos"].get(vid)
-            if not v or not v.get("prepared"):
-                continue
-            k += 1
+        vs = [db["videos"][i] for i in j["ids"] if db["videos"].get(i, {}).get("prepared")]
+        blocks, caps, texts, t = [], [], [], 0.0
+        for k, v in enumerate(vs, 1):
+            prefix = f"{k:02d}_{safe_name(v.get('title') or 'video')}/"
+            blocks.append(block(v, prefix))
+            caps += caption_segments(v, t + (v.get("duration") or 0))
+            texts.append(f"{k}. {premiere.plain(v)}")
+            t += (v.get("duration") or 0) + commentary_length(v)
+        if vs:
+            w, h, _ = canvas(vs)
+            yield "COMPILATION_timeline.xml", premiere.xmeml("Compilation", blocks, 30, w, h)
+            yield "COMPILATION_captions.srt", premiere.srt(caps)
+            yield "COMPILATION_script.txt", "\n".join(texts)
+        for k, v in enumerate(vs, 1):
             yield from package_entries(v, f"{k:02d}_{safe_name(v.get('title') or 'video')}/")
         yield "READ_ME_FIRST.txt", premiere.README_ALL
         if j["failed"]:
@@ -825,72 +804,67 @@ def combine_job(job: str):
             j["done"] += 1
         j["current"] = "Joining the videos"
         with WORK:
-            vs = [{**get(i), "segments": segments_of(get(i))} for i in j["ids"]]
+            vs = [get(i) for i in j["ids"]]
             j.update(file=build_combined(vs), name="combined_premiere.zip", status="done")
     except Exception as e:  # noqa: BLE001
         j.update(status="error", error=str(e)[-600:])
 
 
 def build_combined(vs: list[dict]) -> Path:
-    # Pick the canvas from the clips: mostly vertical (Reels/TikTok) -> 1080x1920, otherwise 1920x1080.
-    vertical = sum(1 for v in vs if (v.get("height") or 0) > (v.get("width") or 0)) * 2 >= len(vs)
-    W, H = (1080, 1920) if vertical else (1920, 1080)
+    """One rendered video: clip 1, then its commentary (last frame held while the voiceover plays), clip 2, ..."""
+    W, H, _ = canvas(vs)
     work = EXPORTS / f"combine_{uuid.uuid4().hex[:8]}"
     work.mkdir()
     try:
-        fit = (f"[0:v]scale={W}:{H}:force_original_aspect_ratio=decrease,pad={W}:{H}:(ow-iw)/2:(oh-ih)/2,"
-               f"setsar=1,fps=30,format=yuv420p[v];")
-        parts = []
+        parts, caps, texts, t = [], [], [], 0.0
         for i, v in enumerate(vs):
+            folder = VIDEOS / v["id"]
+            src, d = folder / "video.mp4", v["duration"]
+            hold = commentary_length(v)  # voiceover length, or reading time for on-screen text only
+            inputs = ["-i", str(src), "-f", "lavfi", "-t", f"{d:.3f}", "-i", "anullsrc=r=48000:cl=stereo"]
+            vf = (f"[0:v]scale={W}:{H}:force_original_aspect_ratio=decrease,pad={W}:{H}:(ow-iw)/2:(oh-ih)/2,"
+                  f"setsar=1,fps=30,format=yuv420p,trim=0:{d:.3f}")
+            if has_audio(src):
+                af = "[0:a]aresample=48000,aformat=channel_layouts=stereo,apad[a0];[a0][1:a]amix=inputs=2:duration=shortest:normalize=0[orig]"
+            else:
+                af = "[1:a]anull[orig]"
+            if hold:
+                if has_vo(v):
+                    inputs += ["-i", str(folder / "voiceover.wav")]
+                else:
+                    inputs += ["-f", "lavfi", "-t", f"{hold:.3f}", "-i", "anullsrc=r=48000:cl=stereo"]
+                vf += f",tpad=stop_mode=clone:stop_duration={hold:.3f}[v]"
+                af += ";[2:a]aformat=sample_rates=48000:channel_layouts=stereo[vo];[orig][vo]concat=n=2:v=0:a=1[a]"
+            else:
+                vf += "[v]"
+                af += ";[orig]anull[a]"
             p = work / f"p{i}.mp4"
-            src = VIDEOS / v["id"] / "video.mp4"
-            audio = ("[0:a]aresample=48000,aformat=channel_layouts=stereo[a0];[a0][1:a]amix=inputs=2:duration=first:normalize=0[a]"
-                     if has_audio(src) else "[1:a]anull[a]")
-            run(["ffmpeg", "-y", "-loglevel", "error", "-i", str(src),
-                 "-f", "lavfi", "-t", str(v["duration"]), "-i", "anullsrc=r=48000:cl=stereo",
-                 "-filter_complex", fit + audio, "-map", "[v]", "-map", "[a]",
-                 *X264, "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-t", str(v["duration"]), str(p)])
+            run(["ffmpeg", "-y", "-loglevel", "error", *inputs, "-filter_complex", vf + ";" + af,
+                 "-map", "[v]", "-map", "[a]", *X264, "-c:a", "aac", "-b:a", "192k", "-ar", "48000", str(p)])
             parts.append(p)
+            pd = probe(p)["duration"]
+            caps += caption_segments(v, t + d)
+            texts.append(f"{i + 1}. {premiere.plain(v)}")
+            t += pd
         lst = work / "list.txt"
         lst.write_text("".join(f"file '{p.name}'\n" for p in parts))
         run(["ffmpeg", "-y", "-loglevel", "error", "-f", "concat", "-safe", "0", "-i", str(lst), "-c", "copy",
              "-movflags", "+faststart", str(work / "combined.mp4")])
         run(["ffmpeg", "-y", "-loglevel", "error", "-i", str(work / "combined.mp4"), "-vn", "-ac", "2", "-ar", "48000",
              "-c:a", "pcm_s16le", str(work / "combined.wav")])
-        cp = probe(work / "combined.mp4")
-        durs = [probe(p)["duration"] for p in parts]
-        # Combined voiceover: each video's voiceover (or silence) padded to that part's length, joined in order.
-        vo_file = None
-        if any(has_vo(v) for v in vs):
-            cmd, chain = ["ffmpeg", "-y", "-loglevel", "error"], []
-            for i, (v, d) in enumerate(zip(vs, durs)):
-                if has_vo(v):
-                    cmd += ["-i", str(VIDEOS / v["id"] / "voiceover.wav")]
-                else:
-                    cmd += ["-f", "lavfi", "-t", f"{d:.3f}", "-i", "anullsrc=r=48000:cl=stereo"]
-                chain.append(f"[{i}:a]aformat=sample_rates=48000:channel_layouts=stereo,apad,atrim=0:{d:.3f}[p{i}]")
-            chain.append("".join(f"[p{i}]" for i in range(len(vs))) + f"concat=n={len(vs)}:v=0:a=1[out]")
-            vo_file = work / "combined_voiceover.wav"
-            run(cmd + ["-filter_complex", ";".join(chain), "-map", "[out]", "-c:a", "pcm_s16le", str(vo_file)])
-        # Shift each video's script onto the combined timeline using the real part durations.
-        segs, plain_parts, offset = [], [], 0.0
-        for v, d in zip(vs, durs):
-            segs += [{"start": s["start"] + offset, "end": s["end"] + offset, "text": s["text"]} for s in v["segments"]]
-            plain_parts.append(premiere.plain(v, offset))
-            offset += d
-        combo = {"id": "", "title": "Combined", "headline": "Combined commentary", "segments": segs,
-                 "duration": cp["duration"], "width": W, "height": H, "fps": 30}
+        total = probe(work / "combined.mp4")["duration"]
+        combo = {"title": "Combined", "video": "Media/combined.mp4", "audio": "Media/combined.wav", "clip_s": total,
+                 "width": W, "height": H, "voiceover": None, "comment_s": 0, "text": ""}
         out = EXPORTS / f"{uuid.uuid4().hex[:8]}_combined_premiere.zip"
         with zipfile.ZipFile(out, "w", zipfile.ZIP_STORED) as z:
             z.write(work / "combined.mp4", "Media/combined.mp4")
             z.write(work / "combined.wav", "Media/combined.wav")
-            if vo_file:
-                z.write(vo_file, "Media/combined_voiceover.wav")
-            z.writestr("Captions/combined_commentary.srt", premiere.srt(segs))
-            z.writestr("Scripts/combined_commentary.txt", "\n\n".join(plain_parts))
-            z.writestr("combined_timeline.xml", premiere.xmeml("Combined", [(combo, "combined.mp4", "combined.wav",
-                                                                             "combined_voiceover.wav" if vo_file else None)]))
-            z.writestr("READ_ME_FIRST.txt", premiere.README)
+            z.writestr("Captions/combined_commentary.srt", premiere.srt(caps))
+            z.writestr("Scripts/combined_commentary.txt", "\n".join(texts))
+            z.writestr("combined_timeline.xml", premiere.xmeml("Combined", [combo], 30, W, H))
+            z.writestr("READ_ME_FIRST.txt", "combined.mp4 is already edited: each clip is followed by its commentary "
+                       "(the last frame is held while the voiceover plays). Import it or combined_timeline.xml into "
+                       "Premiere, and the .srt for captions.\n")
         return out
     finally:
         shutil.rmtree(work, ignore_errors=True)
