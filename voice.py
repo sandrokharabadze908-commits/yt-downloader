@@ -48,11 +48,11 @@ def build(text: str, folder: Path, voice_id: str) -> tuple[Path, float]:
     The same text + voice is reused from cache, so pressing the button twice costs nothing extra."""
     cache = folder / "tts"
     cache.mkdir(parents=True, exist_ok=True)
-    h = hashlib.sha1(f"{voice_id}|{MODEL}|{text}".encode()).hexdigest()[:16]
+    h = hashlib.sha1(f"{voice_id}|{MODEL}|en|{text}".encode()).hexdigest()[:16]
     mp3 = cache / f"{h}.mp3"
     if not mp3.exists():
         mp3.write_bytes(_req("POST", f"/text-to-speech/{voice_id}?output_format=mp3_44100_128",
-                             {"text": text, "model_id": MODEL}))
+                             {"text": text, "model_id": MODEL, "language_code": "en"}))
     out = folder / "voiceover.wav"
     r = subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-i", str(mp3), "-ac", "2", "-ar", "48000",
                         "-c:a", "pcm_s16le", str(out)], capture_output=True, text=True)

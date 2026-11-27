@@ -323,7 +323,8 @@ Write ONE short, entertaining commentary that sums up what just happened in the 
 - Witty and punchy: a joke, a reaction or a light roast, like a funny friend recapping what everyone just watched.
 - Spoken style. No timestamps, no stage directions, no emojis, no hashtags, no quotation marks around the whole text.
 - Stay true to what is actually in the clip. If something is unclear, joke about that instead of inventing details.
-- English unless the editor asks for another language."""
+- ALWAYS write in English. Even if the clip, its caption, transcript, creator or the editor's notes are in another
+  language (for example Georgian or Russian), the commentary must be in natural English, never in the clip's language."""
 
 
 def word_count(text: str) -> int:
@@ -341,6 +342,12 @@ def cap_words(text: str, limit: int = MAX_WORDS) -> str:
             break
         kept = (kept + " " + sent).strip()
     return kept if word_count(kept) >= 12 else " ".join(words[:limit]).rstrip(",;:") + "."
+
+
+def is_english_script(text: str) -> bool:
+    """Rejects text that is mostly non-Latin letters (e.g. Georgian, Cyrillic)."""
+    letters = [c for c in text if c.isalpha()]
+    return bool(letters) and sum(c.isascii() for c in letters) / len(letters) > 0.9
 
 
 def write_script(vid: str, extra: str = "") -> str:
@@ -362,7 +369,7 @@ def write_script(vid: str, extra: str = "") -> str:
         f"Description: {(v.get('description') or '')[:1000]}\n\nTranscript:\n{transcript}\n\n"
         + (f"The editor's own draft (improve it, keep its best idea):\n{draft}\n\n" if draft else "")
         + (f"Extra instructions from the editor: {extra}\n\n" if extra else "")
-        + f"Write the commentary now. 25 to {MAX_WORDS} words.")})
+        + f"Write the commentary now, in English, 25 to {MAX_WORDS} words.")})
 
     client = anthropic.Anthropic()
     messages = [{"role": "user", "content": content}]
@@ -382,11 +389,18 @@ def write_script(vid: str, extra: str = "") -> str:
         if msg.stop_reason == "max_tokens":
             raise RuntimeError("The AI response got cut off. Please try again.")
         text = json.loads(next(b.text for b in msg.content if b.type == "text"))["commentary"].strip()
-        if word_count(text) <= MAX_WORDS + 2 or attempt == 1:
+        problems = []
+        if not is_english_script(text):
+            problems.append("It must be written in English")
+        if word_count(text) > MAX_WORDS + 2:
+            problems.append(f"It is {word_count(text)} words; use at most {MAX_WORDS}")
+        if not problems or attempt == 1:
+            if not is_english_script(text):
+                raise RuntimeError("The AI didn't answer in English. Please press the button again.")
             return cap_words(text)
-        # Too long: ask once more for a tighter version.
+        # Ask once more for a fixed version.
         messages = messages + [{"role": "assistant", "content": msg.content},
-                               {"role": "user", "content": f"That is {word_count(text)} words. Rewrite it in at most {MAX_WORDS} words."}]
+                               {"role": "user", "content": ". ".join(problems) + ". Rewrite it."}]
     return cap_words(text)
 
 
