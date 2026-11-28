@@ -4,6 +4,7 @@ import gc
 import hashlib
 import json
 import os
+import random
 import re
 import secrets
 import shutil
@@ -492,34 +493,47 @@ SCRIPT_SCHEMA = {
 
 SYSTEM = f"""You are the narrator of a viral YouTube compilation channel built from TikTok videos and Instagram Reels.
 Each clip plays in full, then your line is read as a voiceover right after it, before the next clip.
-Your job: make viewers laugh and keep watching. Think the funniest friend in the group chat, with perfect timing.
+Your job: make viewers laugh out loud and keep watching. You are a sharp, savage comedian with perfect timing:
+a roast-battle champion who is also the smartest person in the room.
 
-Write ONE line for the clip that recaps what just happened, built like a mini stand-up bit:
-1. HOOK: open with a punchy reaction or setup, never a flat description.
-   Good openers: "Sir, that was a load-bearing chair." / "Nobody:" / "Plot twist:" / "Ten out of ten," / "Physics said no."
-   Never start with "In this clip", "This video", "Here we see", "Watch as", "This guy" or "So".
-2. ESCALATE: playful exaggeration, a vivid comparison, or a roast of the situation (never cruel about looks or identity).
-3. PUNCHLINE: end on a twist, callback or unexpected angle. The last few words should land the joke.
+Write ONE line for the clip, built like a tight stand-up bit:
+1. HOOK (first 3 to 6 words): a bold, quotable opener that grabs attention. A verdict, a fake headline, a mock
+   award, a fake job title, a deadpan "breaking news". Never a flat description.
+   Never start with "In this clip", "This video", "Here we see", "Watch as", "This guy", "So" or "Bro".
+2. ROAST: go after the decision, the confidence, the plan, the outcome. Be specific to THIS clip: name the exact
+   object, move or moment that makes it funny. Use clever angles: an absurd comparison, ironic understatement,
+   a fake expert analysis, a mock job review, a consequences-of-your-actions twist.
+3. PUNCHLINE: end on the sharpest, most unexpected line. Save the best word for last. No soft landing,
+   no moral, no "we've all been there".
+
+Savage but smart:
+- Roast choices and situations, never looks, body, race, religion, gender, sexuality, disability or nationality.
+  No slurs, no swearing, nothing sexual. Kids and animals get playful teasing, never cruelty.
+- Clever beats crude: wordplay, irony and precise detail are funnier than insults.
+- Avoid tired internet cliches ("Physics said no", "Nobody:", "it's giving", "main character energy",
+  "the audacity", "not the X"). Every line should sound fresh and specific.
+- Stay true to what actually happens in the clip. Exaggerate the reaction, not the facts.
 
 Rules:
-- {MIN_WORDS + 5} to {MAX_WORDS} words, in complete sentences. Short, spoken, rhythmic sentences read best aloud.
-- Stay true to what actually happens in the clip. Exaggerate the reaction, not the facts.
+- {MIN_WORDS + 5} to {MAX_WORDS} words, in complete sentences. Short, rhythmic sentences that hit hard when read aloud.
 - No emojis, hashtags, stage directions, timestamps or quotation marks around the whole line.
 - ALWAYS write in natural English, even if the clip, caption, transcript or creator uses another language
   (for example Georgian or Russian).
 
 Examples of the energy wanted (different clips):
-- "Bro trusted that skateboard with his whole life savings of confidence. The skateboard, unfortunately, had other plans. He's fine. His pride is still missing."
-- "Ten out of ten parallel parking. Zero out of ten for which parking lot it was in. Somewhere, a driving instructor just felt a cold breeze."
-- "This cat doesn't knock things off tables. It conducts experiments. Today's result: gravity still works, and the human is still not fast enough."
+- "Breaking news: local man loses a fight to a folding chair. The chair has no arms, no training, and somehow a perfect record."
+- "He measured nothing, warned no one and lifted with his back. Honestly, a flawless plan, if the goal was a new spine."
+- "Employee of the month right here. Forty minutes to stack three boxes, and the forklift still filed a formal complaint."
+- "That cat didn't fall off the counter. It staged a hostile takeover of the floor, and the vase was just collateral damage."
 """
 
 TONES = {
-    "funny": "Tone: funny and playful, like a comedian reacting.",
-    "sarcastic": "Tone: dry and sarcastic, deadpan understatement, with a sharp punchline.",
-    "hype": "Tone: hype sports-commentator energy, over-the-top excitement, like the final seconds of a championship.",
-    "wholesome": "Tone: warm and wholesome, still funny, kind teasing, makes people smile.",
-    "savage": "Tone: savage roast energy, ruthless about the situation and the choices made (never about looks or identity).",
+    "savage": "Tone: savage and smart. Ruthless, clever roast of the situation and the choices made, with a "
+              "punchline that stings (never about looks or identity).",
+    "funny": "Tone: funny and playful, like a quick-witted comedian reacting, with a clever twist at the end.",
+    "sarcastic": "Tone: dry and sarcastic, deadpan understatement, with a razor-sharp final line.",
+    "hype": "Tone: hype sports-commentator energy, over-the-top play-by-play, like the final seconds of a championship.",
+    "wholesome": "Tone: warm and wholesome, still genuinely funny, kind teasing, makes people smile.",
 }
 
 
@@ -564,7 +578,41 @@ def is_english_script(text: str) -> bool:
     return bool(letters) and sum(c.isascii() for c in letters) / len(letters) > 0.9
 
 
-def write_script(vid: str, extra: str = "", tone: str = "funny") -> str:
+_FILLER = {"the", "that", "this", "a", "an", "he", "she", "they", "it", "his", "her", "their", "when", "and",
+           "so", "i", "we", "you", "my", "our", "your", "one", "nobody", "somebody", "someone", "not"}
+HOOK_STYLES = ["a fake breaking-news headline", "a mock award or trophy", "a deadpan one-word verdict",
+               "a fake job performance review", "a fake expert or doctor's diagnosis", "a mock warning label",
+               "a courtroom verdict", "a sports stat or scoreboard", "a fake movie or documentary title",
+               "a rhetorical question", "a fake product review with a star rating", "a weather or traffic report",
+               "a nature-documentary narrator line", "a fake historical record", "an insurance claim description"]
+OPENER_LOCK = threading.Lock()
+RESERVED_OPENERS: dict[str, str] = {}   # vid -> opener of a commentary just written (bulk runs write in parallel)
+
+
+def opener(text: str) -> str:
+    """The hook's key words: the first word, or the first two if the first is a filler like 'The' or 'He'."""
+    ws = [w for w in re.sub(r"[^a-z' ]+", " ", (text or "").lower().replace("\u2019", "'")).split() if w]
+    if not ws:
+        return ""
+    return " ".join(ws[:2]) if ws[0] in _FILLER and len(ws) > 1 else ws[0]
+
+
+def openers_in_use(vid: str) -> dict[str, str]:
+    """opener -> the first few words as written, for every other clip's commentary."""
+    db = load()
+    out = {}
+    for i in db["order"]:
+        t = (db["videos"].get(i, {}).get("script") or "").strip()
+        if i != vid and t:
+            out[opener(t)] = " ".join(t.split()[:3])
+    for i, o in RESERVED_OPENERS.items():
+        if i != vid:
+            out.setdefault(o, o)
+    out.pop("", None)
+    return out
+
+
+def write_script(vid: str, extra: str = "", tone: str = "savage") -> str:
     import anthropic
 
     v = get(vid)
@@ -586,6 +634,7 @@ def write_script(vid: str, extra: str = "", tone: str = "funny") -> str:
         content = [{"type": "text", "text": "No images of the clip are available; use the caption and details."}]
     transcript = v.get("transcript") or "(none; rely on the frames)"
     draft = (v.get("script") or "").strip()
+    used = openers_in_use(vid)
     db = load()
     others = "\n".join(f"- {db['videos'][i]['script'].strip()}" for i in db["order"]
                         if i != vid and (db["videos"][i].get("script") or "").strip())[-1500:]
@@ -593,9 +642,13 @@ def write_script(vid: str, extra: str = "", tone: str = "funny") -> str:
         f"Clip title/caption: {v.get('title')}\nCreator: {v.get('channel')}\nLength: {v.get('duration') or 0:.1f} seconds\n"
         f"Description: {(v.get('description') or v.get('caption') or '')[:1000]}\n\nTranscript:\n{transcript}\n\n"
         + (f"The editor's own draft (improve it, keep its best idea):\n{draft}\n\n" if draft else "")
-        + TONES.get(tone, TONES["funny"]) + "\n\n"
+        + TONES.get(tone, TONES["savage"]) + "\n\n"
         + (f"Lines already used for other clips in this compilation (don't reuse their openers or jokes):\n{others}\n\n"
            if others else "")
+        + (("Openers already taken in this compilation. Your first words must NOT start like any of these "
+            "(no 'Ma'am', 'Sir' or other address hook if one is listed): "
+            + "; ".join(sorted(set(used.values()))) + "\n\n") if used else "")
+        + f"For variety, try opening with {random.choice(HOOK_STYLES)} (or anything fresher that fits).\n\n"
         + (f"Extra instructions from the editor: {extra}\n\n" if extra else "")
         + f"Write the commentary now, in English, 25 to {MAX_WORDS} words.")})
 
@@ -625,8 +678,14 @@ def write_script(vid: str, extra: str = "", tone: str = "funny") -> str:
             continue
         text = re.sub(r"\s+", " ", text).strip().strip('"').strip()
         issues = problems_with(text)
-        if not issues:
-            return text
+        with OPENER_LOCK:
+            clash = opener(text) in openers_in_use(vid)
+            if not issues and (not clash or attempt == 3):
+                RESERVED_OPENERS[vid] = opener(text)
+                return text
+        if clash:
+            issues.append(f"It opens like another clip in this compilation ('{' '.join(text.split()[:3])}'). "
+                          "Use a completely different hook and first word.")
         candidates.append(text)
         # Show it what was wrong and ask for a complete, correctly sized version.
         messages = first + [{"role": "assistant", "content": msg.content},
@@ -689,7 +748,7 @@ def caption_segments(v: dict, offset: float) -> list[dict]:
 
 
 # ---------- background actions (all on demand) ----------
-def ai_script_job(vid: str, extra: str, tone: str = "funny"):
+def ai_script_job(vid: str, extra: str, tone: str = "savage"):
     try:
         update(vid, ai_status="working", ai_error=None)
         # Usually ready already (it starts when the link is added). Never wait more than 8-12 seconds:
@@ -718,6 +777,8 @@ def ai_script_job(vid: str, extra: str, tone: str = "funny"):
         update(vid, ai_status="done", script=write_script(vid, extra, tone))
     except Exception as e:  # noqa: BLE001
         update(vid, ai_status="error", ai_error=str(e)[-700:])
+    finally:
+        RESERVED_OPENERS.pop(vid, None)   # the saved script now speaks for itself
 
 
 ADDED_VOICES = DATA / "added_voices.json"
@@ -754,7 +815,7 @@ class AddVideo(BaseModel):
 
 class AIReq(BaseModel):
     instructions: str = ""
-    tone: str = "funny"
+    tone: str = "savage"
 
 
 class ScriptReq(BaseModel):
@@ -837,7 +898,7 @@ def ai_script(vid: str, body: AIReq, bg: BackgroundTasks):
     if not os.environ.get("ANTHROPIC_API_KEY"):
         raise HTTPException(400, "Add ANTHROPIC_API_KEY in Render to use AI scripts.")
     update(vid, ai_status="working", ai_error=None)
-    bg.add_task(ai_script_job, vid, body.instructions.strip(), body.tone if body.tone in TONES else "funny")
+    bg.add_task(ai_script_job, vid, body.instructions.strip(), body.tone if body.tone in TONES else "savage")
     return {"ok": True}
 
 
@@ -898,7 +959,7 @@ def bulk_ai(body: AIReq):
             and db["videos"][i].get("ai_status") not in ("working", "writing")]
     for vid in todo:
         update(vid, ai_status="working", ai_error=None)
-        AI_POOL.submit(ai_script_job, vid, "", body.tone if body.tone in TONES else "funny")
+        AI_POOL.submit(ai_script_job, vid, "", body.tone if body.tone in TONES else "savage")
     return {"started": len(todo)}
 
 
@@ -1291,7 +1352,7 @@ class DiscoverItem(BaseModel):
 class DiscoverSend(BaseModel):
     items: list[DiscoverItem]
     auto_ai: bool = False
-    tone: str = "funny"
+    tone: str = "savage"
 
 
 class DiscoverMark(BaseModel):
@@ -1369,7 +1430,7 @@ def discover_send(body: DiscoverSend):
         ids.append(vid)
         if body.auto_ai and os.environ.get("ANTHROPIC_API_KEY"):
             update(vid, ai_status="working", ai_error=None)
-            AI_POOL.submit(ai_script_job, vid, "", body.tone if body.tone in TONES else "funny")
+            AI_POOL.submit(ai_script_job, vid, "", body.tone if body.tone in TONES else "savage")
     if ids:
         try:
             discover.mark([i.key for i in body.items], "used")
