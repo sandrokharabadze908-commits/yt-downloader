@@ -334,24 +334,40 @@ def fetch_preview(vid: str):
     sheet = folder / "sheet.jpg"
     if sheet.exists():
         return
-    while EXPORTING:   # an export is running: it goes first (one heavy job at a time on the free server)
-        time.sleep(3)
-    with PREVIEW:
+    while True:
+        while EXPORTING:   # an export is running: it goes first (one heavy job at a time on the free server)
+            time.sleep(3)
+        PREVIEW.acquire()
+        if EXPORTING:      # an export started while we waited in line: let it go first
+            PREVIEW.release()
+            time.sleep(1)
+            continue
+        break
+    try:
         if sheet.exists():
             return
-        import yt_dlp
-
         v = get(vid)
         folder.mkdir(parents=True, exist_ok=True)
         for old in folder.glob("preview.*"):
             old.unlink()
-        opts = ydl_opts(outtmpl=str(folder / "preview.%(ext)s"), format="b/bv*+ba",
-                        format_sort=["+res:480", "ext:mp4"], merge_output_format="mp4")
+        # Separate process with a hard time limit, so a stuck site can never hold up the queue (or an export).
+        import sys
+        cmd = [sys.executable, "-m", "yt_dlp", "-J", "--no-simulate", "--no-playlist", "--no-progress",
+               "--no-warnings", "--socket-timeout", "15", "--retries", "1", "--extractor-retries", "1",
+               "-o", str(folder / "preview.%(ext)s"), "-f", "b/bv*+ba", "-S", "+res:480,ext:mp4",
+               "--merge-output-format", "mp4"]
+        if COOKIES.exists():
+            cmd += ["--cookies", str(COOKIES)]
         try:
-            with yt_dlp.YoutubeDL(opts) as ydl:
-                info = ydl.extract_info(v["url"], download=True)
-        except Exception as e:
-            raise RuntimeError(friendly_error(str(e))) from e
+            r = subprocess.run(cmd + [v["url"]], capture_output=True, text=True, timeout=90)
+        except subprocess.TimeoutExpired:
+            raise RuntimeError("The site took too long to answer. Please try again in a minute.") from None
+        if r.returncode != 0:
+            raise RuntimeError(friendly_error(r.stderr or r.stdout or "Couldn't fetch this clip."))
+        try:
+            info = json.loads(r.stdout.strip().splitlines()[-1])
+        except Exception:  # noqa: BLE001
+            info = {}
         fields = {"channel": info.get("uploader") or "", "thumbnail": info.get("thumbnail"),
                   "description": info.get("description") or ""}
         if v.get("title") in (None, "", v["url"]):
@@ -368,6 +384,8 @@ def fetch_preview(vid: str):
         run(["ffmpeg", "-y", "-loglevel", "error", "-threads", "1", "-i", str(src), "-vf",
              f"fps=8/{max(dur, 1):.3f},scale=300:-2,tile=4x2", "-frames:v", "1", "-q:v", "5", str(sheet)])
         update(vid, **fields)
+    finally:
+        PREVIEW.release()
 
 
 def prefetch(vid: str):
@@ -417,7 +435,7 @@ def download(vid: str, url: str):
     return info, src
 
 
-def prepare(vid: str):
+def prepare(vid: str, on_start=None):
     """Download the video and make the Premiere files, once. Safe to call repeatedly."""
     v = get(vid)
     folder = VIDEOS / vid
@@ -428,6 +446,8 @@ def prepare(vid: str):
     with WORK, PREVIEW:
         if get(vid).get("prepared") and final.exists():
             return  # another action prepared it while we waited
+        if on_start:
+            on_start()
         update(vid, prep_status="downloading", prep_error=None)
         try:
             info, src = download(vid, v["url"])
@@ -889,7 +909,8 @@ def add_video(body: AddVideo, bg: BackgroundTasks):
     return public(get(add_link(resolve_short(url))))
 
 
-def add_link(url: str, title: str = "", channel: str = "", caption: str = "", cover_url: str = "") -> str:
+def add_link(url: str, title: str = "", channel: str = "", caption: str = "", cover_url: str = "",
+             preview: bool = True) -> str:
     vid = uuid.uuid4().hex[:10]
     with lock:
         db = load()
@@ -899,7 +920,8 @@ def add_link(url: str, title: str = "", channel: str = "", caption: str = "", co
                 db["videos"][vid][k] = val
         db["order"].append(vid)
         save(db)
-    ensure_preview(vid)
+    if preview:
+        ensure_preview(vid)
     return vid
 
 
@@ -1081,7 +1103,9 @@ async def import_backup(file: UploadFile = File(...)):
         if not url or url in have or not allowed_link(url):
             continue
         title = str(it.get("title") or "")
-        vid = add_link(url, "" if title == url else title[:120], str(it.get("channel") or ""))
+        # No preview downloads: these clips already have their commentary, so export isn't held up by them.
+        has_script = bool((it.get("script") or "").strip())
+        vid = add_link(url, "" if title == url else title[:120], str(it.get("channel") or ""), preview=not has_script)
         if (it.get("script") or "").strip():
             update(vid, script=str(it["script"]).strip())
         have.add(url)
@@ -1227,9 +1251,9 @@ def prepare_all_job(job: str):
         for k, vid in enumerate(j["ids"], 1):
             v = get(vid)
             title = (v.get("title") or v["url"])[:70]
-            j["current"] = f"clip {k}: {title}" + ("" if v.get("prepared") else " (downloading)")
+            j["current"] = f"clip {k}: {title}" + ("" if v.get("prepared") else " (waiting for the server)")
             try:
-                prepare(vid)
+                prepare(vid, on_start=lambda k=k, title=title: j.update(current=f"clip {k}: {title} (downloading)"))
             except Exception as e:  # noqa: BLE001
                 j["failed"].append({"title": v.get("title") or v["url"], "error": str(e)[-600:]})
             gc.collect()
