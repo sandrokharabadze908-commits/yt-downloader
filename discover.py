@@ -210,7 +210,10 @@ def plan(s: dict) -> list[dict]:
             runs.append({"kind": "tiktok", "label": "TikTok", "results": per * terms, "input": inp})
     for r in runs:
         r["cost"] = round(r["results"] * ACTORS[r["kind"]]["price"] + START_FEE, 4)
-        r["cap"] = round(r["cost"] * 1.5 + 0.02, 2)   # hard spending limit for the run on Apify's side
+        # Hard limits on Apify's side: at most this many paid results, and a spending cap
+        # (Apify won't accept a cap under $0.50 per run, so the result limit is what really keeps it cheap).
+        r["max_items"] = r["results"] + 5
+        r["cap"] = max(0.5, round(r["cost"] * 1.5 + 0.02, 2))
     return runs
 
 
@@ -238,7 +241,7 @@ def run_now(s: dict) -> int:
         raise ApifyError("Add at least one hashtag, keyword or account, and turn on Instagram or TikTok.")
     for r in runs:
         call("POST", f"/acts/{ACTORS[r['kind']]['actor']}/runs", body=r["input"],
-             params={"maxTotalChargeUsd": r["cap"]})
+             params={"maxTotalChargeUsd": r["cap"], "maxItems": r["max_items"]})
     return len(runs)
 
 
@@ -266,7 +269,7 @@ def sync_schedule(s: dict) -> dict | None:
             "type": "RUN_ACTOR",
             "actorId": actor_id(ACTORS[r["kind"]]["actor"]),
             "runInput": {"body": json.dumps(r["input"]), "contentType": "application/json; charset=utf-8"},
-            "runOptions": {"maxTotalChargeUsd": r["cap"], "timeoutSecs": 1800},
+            "runOptions": {"maxTotalChargeUsd": r["cap"], "maxItems": r["max_items"], "timeoutSecs": 1800},
         } for r in runs],
     }
     if existing:
