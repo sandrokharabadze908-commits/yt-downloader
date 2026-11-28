@@ -153,7 +153,7 @@
 
   <div class="panel">
     <form class="row" id="addForm">
-      <input type="text" class="grow" id="url" placeholder="Paste a TikTok or Instagram Reels link" autocomplete="off">
+      <input type="text" class="grow" id="url" placeholder="Paste TikTok or Instagram Reels links (one or many at once)" autocomplete="off">
       <button class="primary" type="submit">Add clip</button>
       <button type="button" id="cookiesBtn" class="small">Site cookies</button>
       <input type="file" id="cookiesFile" accept=".txt" hidden>
@@ -486,9 +486,18 @@ $("#combineBtn").onclick = () => confirm("Rendering one combined video re-encode
 
 $("#addForm").onsubmit = async e => {
   e.preventDefault();
-  const url = $("#url").value.trim(); if (!url) return;
-  try { await api("/api/videos", { method: "POST", body: JSON.stringify({ url }) }); $("#url").value = ""; refresh(); }
-  catch (err) { msg(`<span class="err">${esc(err.message)}</span>`); }
+  // Several links can be pasted at once (a text box joins pasted lines, so split on each "http").
+  const urls = $("#url").value.match(/https?:\/\/.+?(?=https?:\/\/|[\s,]|$)/g) || [];
+  if (!urls.length) { if ($("#url").value.trim()) msg(`<span class="err">Paste a full link starting with https://</span>`); return; }
+  const failed = [];
+  for (const [n, url] of urls.entries()) {
+    if (urls.length > 1) msg(spin(`Adding ${n + 1} of ${urls.length}…`));
+    try { await api("/api/videos", { method: "POST", body: JSON.stringify({ url }) }); }
+    catch (err) { failed.push(`${url}: ${err.message}`); }
+  }
+  $("#url").value = failed.length ? failed.map(f => f.split(": ")[0]).join(" ") : "";
+  msg(failed.length ? `<span class="err">${failed.length} link(s) not added:\n${esc(failed.join("\n"))}</span>` : urls.length > 1 ? `<span class="good">Added ${urls.length} clips.</span>` : "");
+  refresh();
 };
 $("#cookiesBtn").onclick = () => {
   if (state.cookies && confirm("Cookies are added. Press OK to remove them all, or Cancel to add cookies for another site.")) { api("/api/cookies", { method: "DELETE" }).then(refresh); return; }
