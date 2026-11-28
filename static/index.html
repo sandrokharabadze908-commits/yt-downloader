@@ -682,7 +682,7 @@ $("#dsend").onclick = async () => {
   const picked = D.items.filter(i => D.sel.has(i.key));
   const btn = $("#dsend"); btn.disabled = true;
   try {
-    const r = await (await api("/api/discover/send", { method: "POST", body: JSON.stringify({ items: picked.map(i => ({ key: i.key, url: i.url, caption: i.caption, author: i.author })), auto_ai: $("#dauto").checked, tone: $("#tone").value }) })).json();
+    const r = await (await api("/api/discover/send", { method: "POST", body: JSON.stringify({ items: picked.map(i => ({ key: i.key, url: i.url, caption: i.caption, author: i.author, thumb: i.thumb || "" })), auto_ai: $("#dauto").checked, tone: $("#tone").value }) })).json();
     for (const i of picked) i.mark = "used";
     D.sel.clear(); dRender();
     $("#dsel").innerHTML = `<span class="good">Added ${r.added} clip(s) to the editor${$("#dauto").checked ? " and started AI commentary" : ""}.</span> <a href="#" onclick="showTab('editor');return false" style="color:var(--text)">Open editor</a>`;

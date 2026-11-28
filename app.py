@@ -8,6 +8,7 @@ import secrets
 import shutil
 import subprocess
 import threading
+import time
 import uuid
 import urllib.parse
 import urllib.request
@@ -211,16 +212,55 @@ def image_type(b: bytes) -> str | None:
     return None
 
 
+def _save_cover(folder: Path, url: str, fields: dict) -> bool:
+    try:
+        b = _get(url)
+    except Exception:  # noqa: BLE001
+        return False
+    if not image_type(b):
+        return False
+    (folder / "cover").write_bytes(b)
+    fields["cover_type"] = image_type(b)
+    return True
+
+
+def apify_look(vid: str) -> bool:
+    """Last resort (only if APIFY_TOKEN is set): Apify fetches the clip's cover and caption, about $0.003."""
+    if not discover.token():
+        return False
+    v = get(vid)
+    try:
+        d = discover.lookup(v["url"])
+    except Exception:  # noqa: BLE001
+        return False
+    if not d:
+        return False
+    fields = {}
+    if d.get("caption"):
+        fields["caption"] = d["caption"]
+    if d.get("author") and not v.get("channel"):
+        fields["channel"] = d["author"]
+    if d.get("thumb"):
+        _save_cover(VIDEOS / vid, d["thumb"], fields)
+    if fields:
+        update(vid, **fields)
+    return bool((VIDEOS / vid / "cover").exists() or fields.get("caption"))
+
+
 def quick_look(vid: str):
     """A couple of seconds, no yt-dlp: the clip's caption and cover image from the platform's public embed data.
     Used when the low-res copy is slow or blocked, so AI write never waits long."""
     v = get(vid)
     folder = VIDEOS / vid
     folder.mkdir(parents=True, exist_ok=True)
-    fields, thumb_url = {}, None
+    fields, thumb_url = {}, v.get("cover_url")
     url = v["url"]
+    if thumb_url and _save_cover(folder, thumb_url, fields):
+        thumb_url = None
     try:
-        if "tiktok.com" in url:
+        if (folder / "cover").exists() and v.get("caption"):
+            pass
+        elif "tiktok.com" in url:
             d = json.loads(_get("https://www.tiktok.com/oembed?url=" + urllib.parse.quote(url, safe="")))
             fields = {"caption": d.get("title") or "", "channel": d.get("author_name") or ""}
             thumb_url = d.get("thumbnail_url")
@@ -237,13 +277,25 @@ def quick_look(vid: str):
                 user = re.search(r'class="UsernameText"[^>]*>([^<]+)<', html)
                 if user:
                     fields["channel"] = user.group(1)
-        if thumb_url:
-            b = _get(thumb_url)
-            if image_type(b):
-                (folder / "cover").write_bytes(b)
-                fields["cover_type"] = image_type(b)
     except Exception:  # noqa: BLE001
         pass
+    if thumb_url and not (folder / "cover").exists():
+        _save_cover(folder, thumb_url, fields)
+    if not (folder / "cover").exists() and "instagram.com" in url:
+        # Instagram shows link previews (og:image / og:description) to link-preview bots without a login.
+        try:
+            req = urllib.request.Request(url, headers={"User-Agent": "facebookexternalhit/1.1"})
+            with urllib.request.urlopen(req, timeout=10) as r:
+                html = r.read(2_000_000).decode("utf-8", "ignore")
+            img = re.search(r'<meta[^>]+property="og:image"[^>]+content="([^"]+)"', html)
+            desc = re.search(r'<meta[^>]+property="og:(?:title|description)"[^>]+content="([^"]+)"', html)
+            if img:
+                _save_cover(folder, img.group(1).replace("&amp;", "&"), fields)
+            if desc and not fields.get("caption"):
+                import html as _h
+                fields["caption"] = _h.unescape(desc.group(1))[:1500]
+        except Exception:  # noqa: BLE001
+            pass
     if fields.get("caption") and v.get("title") in (None, "", url):
         fields["title"] = fields["caption"][:120]
     fields = {k: val for k, val in fields.items() if val}
@@ -635,14 +687,26 @@ def ai_script_job(vid: str, extra: str, tone: str = "funny"):
         update(vid, ai_status="working", ai_error=None)
         # Usually ready already (it starts when the link is added). Never wait more than 8-12 seconds:
         # after that, write from the clip's cover image and caption instead.
-        if not ensure_preview(vid, wait=8 if (VIDEOS / vid / "cover").exists() else 12):
-            if not (VIDEOS / vid / "cover").exists():
+        folder = VIDEOS / vid
+        def has_look():
+            return (folder / "sheet.jpg").exists() or (folder / "cover").exists() or bool(get(vid).get("caption"))
+        # With a cover image already there, give the 8-moment preview a short moment; otherwise wait for it
+        # properly (several clips added at once queue up on the small free server).
+        if not ensure_preview(vid, wait=10 if (folder / "cover").exists() else 75):
+            if not (folder / "cover").exists():
                 quick_look(vid)
-            v = get(vid)
-            if not (VIDEOS / vid / "cover").exists() and not v.get("caption"):
-                raise RuntimeError(friendly_error(v.get("preview_error") or "")
-                                   if v.get("preview_error") else
-                                   "Couldn't get a look at this clip yet. Try again in a moment.")
+            if not has_look():
+                time.sleep(5)
+                ensure_preview(vid, wait=45)   # one more go (a new attempt if the first one failed)
+            if not has_look():
+                quick_look(vid)
+            if not has_look():
+                apify_look(vid)
+            if not has_look():
+                v = get(vid)
+                raise RuntimeError(friendly_error(v.get("preview_error") or "") if v.get("preview_error") else
+                                   "Couldn't get a look at this clip (the site didn't answer). Press AI write again, "
+                                   "or type the commentary yourself.")
         update(vid, ai_status="writing")
         update(vid, ai_status="done", script=write_script(vid, extra, tone))
     except Exception as e:  # noqa: BLE001
@@ -739,13 +803,14 @@ def add_video(body: AddVideo, bg: BackgroundTasks):
     return public(get(add_link(resolve_short(url))))
 
 
-def add_link(url: str, title: str = "", channel: str = "") -> str:
+def add_link(url: str, title: str = "", channel: str = "", caption: str = "", cover_url: str = "") -> str:
     vid = uuid.uuid4().hex[:10]
     with lock:
         db = load()
         db["videos"][vid] = {"id": vid, "url": url, "embed": embed_url(url), "title": title or url, "script": ""}
-        if channel:
-            db["videos"][vid]["channel"] = channel
+        for k, val in (("channel", channel), ("caption", caption), ("cover_url", cover_url)):
+            if val:
+                db["videos"][vid][k] = val
         db["order"].append(vid)
         save(db)
     ensure_preview(vid)
@@ -1211,6 +1276,7 @@ class DiscoverItem(BaseModel):
     url: str
     caption: str = ""
     author: str = ""
+    thumb: str = ""
 
 
 class DiscoverSend(BaseModel):
@@ -1289,7 +1355,8 @@ def discover_send(body: DiscoverSend):
     for it in body.items:
         if not allowed_link(it.url):
             continue
-        vid = add_link(it.url, it.caption.strip()[:120], it.author)
+        vid = add_link(it.url, it.caption.strip()[:120], it.author,
+                       caption=it.caption.strip(), cover_url=it.thumb if it.thumb.startswith("https://") else "")
         ids.append(vid)
         if body.auto_ai and os.environ.get("ANTHROPIC_API_KEY"):
             update(vid, ai_status="working", ai_error=None)

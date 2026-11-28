@@ -389,3 +389,19 @@ def ig_owners(codes: list[str]) -> dict[str, str]:
         if isinstance(it, dict) and it.get("ownerUsername"):
             out[it.get("shortCode") or ""] = it["ownerUsername"]
     return out
+
+
+def lookup(url: str) -> dict | None:
+    """Details (cover, caption, author) of one clip via Apify. Costs about $0.003-0.004."""
+    if "tiktok.com" in url:
+        kind, body = "tiktok", {"postURLs": [url], "resultsPerPage": 1, "shouldDownloadVideos": False,
+                                "shouldDownloadCovers": False}
+    else:
+        kind, body = "ig_reels", {"username": [url], "resultsLimit": 1}
+    rows = call("POST", f"/acts/{ACTORS[kind]['actor']}/run-sync-get-dataset-items", body=body,
+                params={"maxItems": 1, "maxTotalChargeUsd": 0.5, "timeout": 120}, raw=True, timeout=140)
+    for it in json.loads(rows or b"[]"):
+        n = normalize(it, kind) if isinstance(it, dict) else None
+        if n:
+            return n
+    return None
