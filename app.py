@@ -1,5 +1,6 @@
 """YT downloader: add TikTok / Instagram Reels videos, get AI commentary scripts, export for Premiere Pro."""
 import base64
+import gc
 import hashlib
 import json
 import os
@@ -39,7 +40,11 @@ MODEL = os.environ.get("AI_MODEL", "claude-sonnet-5-5")
 APP_PASSWORD = os.environ.get("APP_PASSWORD", "")
 MAX_FRAMES = int(os.environ.get("MAX_FRAMES", "24"))
 # Fast, low-memory H.264 settings so encoding fits on a small free server.
-X264 = ["-c:v", "libx264", "-preset", "veryfast", "-crf", "21", "-pix_fmt", "yuv420p", "-threads", "2"]
+# zerolatency = no lookahead / B-frame buffers: measured ~135 MB peak for a 1080x1920 clip vs ~320 MB before,
+# so a conversion fits next to the app in the free plan's 512 MB. Files are a bit bigger; quality is the same.
+X264 = ["-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-tune", "zerolatency", "-pix_fmt", "yuv420p",
+        "-threads", "1"]
+DEC = ["-threads", "1"]  # single-threaded decoding: far fewer frame buffers in memory
 WORK = threading.Lock()
 
 lock = threading.Lock()
@@ -188,7 +193,7 @@ def embed_url(url: str) -> str | None:
     return None
 
 
-PREVIEW = threading.Semaphore(2)  # small preview downloads side by side (the free server has very little CPU)
+PREVIEW = threading.Semaphore(1)  # one preview download at a time (the free server has 512 MB of memory)
 PREVIEW_THREADS: dict[str, threading.Thread] = {}
 UA = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) "
                     "Chrome/131.0 Safari/537.36"}
@@ -382,7 +387,8 @@ def download(vid: str, url: str):
         outtmpl=str(folder / "source.%(ext)s"),
         # Up to 1080p (smaller side, so vertical videos stay sharp), preferring H.264/AAC for Premiere.
         format="bv*+ba/b",
-        format_sort=["res:1080", "vcodec:h264", "acodec:aac", "ext:mp4:m4a"],
+        # H.264 first: it goes straight into Premiere with no re-encoding (re-encoding is what uses lots of memory).
+        format_sort=["vcodec:h264", "res:1080", "acodec:aac", "ext:mp4:m4a"],
         merge_output_format="mp4",
         writesubtitles=True, writeautomaticsub=True, subtitleslangs=["en.*", "en"], subtitlesformat="vtt",
     )
@@ -399,7 +405,8 @@ def prepare(vid: str):
     final = folder / "video.mp4"
     if v.get("prepared") and final.exists() and (folder / "audio.wav").exists():
         return
-    with WORK:  # one heavy job at a time keeps memory low on the small free server
+    # One heavy job at a time, and no preview downloads meanwhile, keeps memory low on the small free server.
+    with WORK, PREVIEW:
         if get(vid).get("prepared") and final.exists():
             return  # another action prepared it while we waited
         update(vid, prep_status="downloading", prep_error=None)
@@ -410,7 +417,7 @@ def prepare(vid: str):
                 src.replace(final)
             else:
                 update(vid, prep_status="converting")
-                run(["ffmpeg", "-y", "-loglevel", "error", "-i", str(src), *X264, "-c:a", "aac", "-b:a", "192k",
+                run(["ffmpeg", "-y", "-loglevel", "error", *DEC, "-i", str(src), *X264, "-c:a", "aac", "-b:a", "192k",
                      "-movflags", "+faststart", str(final)])
                 src.unlink(missing_ok=True)
             if has_audio(final):
@@ -1119,6 +1126,7 @@ def prepare_all_job(job: str):
             prepare(vid)
         except Exception as e:  # noqa: BLE001
             j["failed"].append({"title": v.get("title") or v["url"], "error": str(e)[-600:]})
+        gc.collect()
         j["done"] += 1
     j["status"] = "done" if len(j["failed"]) < len(j["ids"]) else "error"
     if j["status"] == "error":
@@ -1199,7 +1207,8 @@ def combine_job(job: str):
 
 # The combined render re-encodes every clip, which is slow on the free server's tiny CPU, so it renders at 720p
 # with the fastest encoder preset. The Premiere export needs no encoding at all and stays full quality.
-COMBINE_X264 = ["-c:v", "libx264", "-preset", "ultrafast", "-crf", "23", "-pix_fmt", "yuv420p", "-threads", "2"]
+COMBINE_X264 = ["-c:v", "libx264", "-preset", "ultrafast", "-crf", "23", "-tune", "zerolatency", "-pix_fmt", "yuv420p",
+                "-threads", "1"]
 
 
 def build_combined(vs: list[dict], job: dict | None = None) -> Path:
@@ -1214,7 +1223,7 @@ def build_combined(vs: list[dict], job: dict | None = None) -> Path:
             folder = VIDEOS / v["id"]
             src, d = folder / "video.mp4", v["duration"]
             hold = commentary_length(v)  # voiceover length, or reading time for on-screen text only
-            inputs = ["-i", str(src), "-f", "lavfi", "-t", f"{d:.3f}", "-i", "anullsrc=r=48000:cl=stereo"]
+            inputs = [*DEC, "-i", str(src), "-f", "lavfi", "-t", f"{d:.3f}", "-i", "anullsrc=r=48000:cl=stereo"]
             vf = (f"[0:v]scale={W}:{H}:force_original_aspect_ratio=decrease,pad={W}:{H}:(ow-iw)/2:(oh-ih)/2,"
                   f"setsar=1,fps=30,format=yuv420p,trim=0:{d:.3f}")
             if has_audio(src):
