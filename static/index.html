@@ -480,7 +480,7 @@ async function runExport(path, btn, doneText) {
       msg(spin((j.done < j.total ? `Fetching clips: ${j.done} of ${j.total}${j.current ? " · " + esc(j.current) : ""}` : esc(j.current || "Building the package…")) + ` · ${mins}:${String(secs).padStart(2, "0")}`));
     });
     location.href = `/api/jobs/${job}/download`;
-    msg(`<span class="good">${doneText}</span>` + (j.failed?.length ? ` <span class="err">${j.failed.length} clip(s) couldn't be downloaded and were left out (see NOT_INCLUDED.txt).</span>` : ""));
+    msg(`<span class="good">${doneText}</span> If it stops or fails, <a href="/api/jobs/${job}/download" style="color:var(--text)">download it again</a> (it resumes where it stopped).` + (j.failed?.length ? ` <span class="err">${j.failed.length} clip(s) couldn't be downloaded and were left out (see NOT_INCLUDED.txt).</span>` : ""));
   } catch (e) { msg(`<span class="err">${esc(e.message)}</span>`); }
   btn.disabled = false; refresh();
 }

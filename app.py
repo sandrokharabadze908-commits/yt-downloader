@@ -1234,6 +1234,23 @@ def prepare_all_job(job: str):
                 j["failed"].append({"title": v.get("title") or v["url"], "error": str(e)[-600:]})
             gc.collect()
             j["done"] += 1
+        if j["done"] and len(j["failed"]) < len(j["ids"]):
+            # Write the zip to disk once, so the browser gets a normal file with a known size that it can
+            # resume if the connection drops (a live-streamed zip can't be resumed).
+            j["current"] = "Packing the zip file"
+            for old in EXPORTS.glob("*_all_videos_premiere.zip"):
+                old.unlink(missing_ok=True)   # keep the small free disk tidy
+            out = EXPORTS / f"{job}_all_videos_premiere.zip"
+            try:
+                with zipfile.ZipFile(out, "w", zipfile.ZIP_STORED, allowZip64=True) as z:
+                    for arc, src in all_entries(j):
+                        if isinstance(src, Path):
+                            z.write(src, arc)
+                        else:
+                            z.writestr(arc, src)
+                j.update(file=str(out), name="all_videos_premiere.zip", current="")
+            except Exception:  # noqa: BLE001 - e.g. disk full: fall back to streaming the zip
+                out.unlink(missing_ok=True)
     finally:
         EXPORTING.remove(job)
     j["status"] = "done" if len(j["failed"]) < len(j["ids"]) else "error"
@@ -1241,37 +1258,38 @@ def prepare_all_job(job: str):
         j["error"] = "None of the videos could be downloaded."
 
 
+def all_entries(j: dict):
+    db = load()
+    vs = [db["videos"][i] for i in j["ids"] if db["videos"].get(i, {}).get("prepared")]
+    blocks, caps, texts, t = [], [], [], 0.0
+    for k, v in enumerate(vs, 1):
+        prefix = f"{k:02d}_{safe_name(v.get('title') or 'video')}/"
+        blocks.append(block(v, prefix))
+        caps += caption_segments(v, t + (v.get("duration") or 0))
+        texts.append(f"{k}. {premiere.plain(v)}")
+        t += (v.get("duration") or 0) + commentary_length(v)
+    if vs:
+        w, h, _ = canvas(vs)
+        yield "COMPILATION_timeline.xml", premiere.xmeml("Compilation", blocks, 30, w, h)
+        yield "COMPILATION_captions.srt", premiere.srt(caps)
+        yield "COMPILATION_script.txt", "\n".join(texts)
+    for k, v in enumerate(vs, 1):
+        yield from package_entries(v, f"{k:02d}_{safe_name(v.get('title') or 'video')}/")
+    yield "READ_ME_FIRST.txt", premiere.README_ALL
+    if j["failed"]:
+        yield "NOT_INCLUDED.txt", "These videos could not be downloaded:\n\n" + "\n\n".join(
+            f"- {f['title']}\n  {f['error']}" for f in j["failed"])
+
+
 @app.get("/api/jobs/{job}/download")
 def job_download(job: str):
     j = JOBS.get(job)
     if not j or j["status"] != "done":
         raise HTTPException(404, "Not ready")
-    if j["kind"] == "combine":
-        return FileResponse(j["file"], filename=j["name"])
-
-    def entries():
-        db = load()
-        vs = [db["videos"][i] for i in j["ids"] if db["videos"].get(i, {}).get("prepared")]
-        blocks, caps, texts, t = [], [], [], 0.0
-        for k, v in enumerate(vs, 1):
-            prefix = f"{k:02d}_{safe_name(v.get('title') or 'video')}/"
-            blocks.append(block(v, prefix))
-            caps += caption_segments(v, t + (v.get("duration") or 0))
-            texts.append(f"{k}. {premiere.plain(v)}")
-            t += (v.get("duration") or 0) + commentary_length(v)
-        if vs:
-            w, h, _ = canvas(vs)
-            yield "COMPILATION_timeline.xml", premiere.xmeml("Compilation", blocks, 30, w, h)
-            yield "COMPILATION_captions.srt", premiere.srt(caps)
-            yield "COMPILATION_script.txt", "\n".join(texts)
-        for k, v in enumerate(vs, 1):
-            yield from package_entries(v, f"{k:02d}_{safe_name(v.get('title') or 'video')}/")
-        yield "READ_ME_FIRST.txt", premiere.README_ALL
-        if j["failed"]:
-            yield "NOT_INCLUDED.txt", "These videos could not be downloaded:\n\n" + "\n\n".join(
-                f"- {f['title']}\n  {f['error']}" for f in j["failed"])
-
-    return StreamingResponse(stream_zip(entries()), media_type="application/zip",
+    if j.get("file") and Path(j["file"]).exists():
+        # A real file: the browser sees its size and can resume an interrupted download.
+        return FileResponse(j["file"], filename=j["name"], media_type="application/zip")
+    return StreamingResponse(stream_zip(all_entries(j)), media_type="application/zip",
                              headers={"Content-Disposition": 'attachment; filename="all_videos_premiere.zip"'})
 
 
