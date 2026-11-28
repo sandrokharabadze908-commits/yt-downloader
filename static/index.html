@@ -153,8 +153,8 @@
 
   <div class="panel">
     <form class="row" id="addForm">
-      <input type="text" class="grow" id="url" placeholder="Paste TikTok or Instagram Reels links (one or many at once)" autocomplete="off">
-      <button class="primary" type="submit">Add clip</button>
+      <textarea class="grow" id="url" rows="2" style="height:auto;min-height:38px" placeholder="Paste TikTok or Instagram Reels links: one, or many (one per line)" autocomplete="off"></textarea>
+      <button class="primary" type="submit">Add clips</button>
       <button type="button" id="cookiesBtn" class="small">Site cookies</button>
       <input type="file" id="cookiesFile" accept=".txt" hidden>
     </form>
@@ -484,6 +484,8 @@ async function runExport(path, btn, doneText) {
 $("#exportBtn").onclick = () => runExport("/api/download-all", $("#exportBtn"), "Your Premiere package is downloading.");
 $("#combineBtn").onclick = () => confirm("Rendering one combined video re-encodes every clip. On the free server that takes roughly 1 to 3 minutes per clip, at 720p.\n\nFor full quality and a much faster result, use 'Export Premiere package' instead.\n\nRender anyway?") && runExport("/api/combine", $("#combineBtn"), "Your combined video package is downloading.");
 
+$("#url").oninput = () => { const u = $("#url"); u.style.height = "auto"; u.style.height = Math.min(u.scrollHeight + 2, 300) + "px"; };
+$("#url").onkeydown = e => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); $("#addForm").requestSubmit(); } };
 $("#addForm").onsubmit = async e => {
   e.preventDefault();
   // Several links can be pasted at once (a text box joins pasted lines, so split on each "http").
@@ -495,7 +497,7 @@ $("#addForm").onsubmit = async e => {
     try { await api("/api/videos", { method: "POST", body: JSON.stringify({ url }) }); }
     catch (err) { failed.push(`${url}: ${err.message}`); }
   }
-  $("#url").value = failed.length ? failed.map(f => f.split(": ")[0]).join(" ") : "";
+  $("#url").value = failed.length ? failed.map(f => f.split(": ")[0]).join("\n") : ""; $("#url").oninput();
   msg(failed.length ? `<span class="err">${failed.length} link(s) not added:\n${esc(failed.join("\n"))}</span>` : urls.length > 1 ? `<span class="good">Added ${urls.length} clips.</span>` : "");
   refresh();
 };
