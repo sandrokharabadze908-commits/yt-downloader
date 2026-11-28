@@ -130,6 +130,7 @@
       <button class="small" id="dreload">Reload results</button>
       <span class="meta" id="dcount"></span>
     </div>
+    <div class="meta" id="ddiag" style="margin:-4px 0 10px"></div>
     <div id="dgrid"></div>
     <div class="dbar">
       <div class="row">
@@ -569,7 +570,7 @@ async function dResults(force) {
   $("#dcount").innerHTML = spin("Loading results from Apify…");
   try {
     const r = await (await api("/api/discover/results" + (force ? "?refresh=1" : ""))).json();
-    D.items = r.items; dRender();
+    D.items = r.items; D.runs = r.runs || []; dRender();
   } catch (e) { $("#dcount").innerHTML = `<span class="err">${esc(e.message)}</span>`; }
 }
 function dVisible() {
@@ -588,7 +589,8 @@ function embedOf(u) {
 function dRender() {
   const xs = dVisible(), g = $("#dgrid");
   const hidden = D.items.length - xs.length;
-  $("#dcount").textContent = D.items.length ? `${xs.length} clips` + (hidden ? ` (${hidden} hidden by filters or already used)` : "") : "";
+  $("#dcount").textContent = D.items.length ? `${xs.length} clips shown` : "";
+  dDiag(xs);
   if (!xs.length) {
     g.innerHTML = `<div class="empty" style="grid-column:1/-1">${D.items.length ? "No clips match. Untick the filters or show used and hidden clips." : "No results yet. Press <b>Search now</b> above, or turn on the nightly search and check back in the morning."}</div>`;
   } else {
@@ -622,6 +624,25 @@ function dRender() {
     }
   }
   dSel();
+}
+function dDiag(xs) {
+  const s = D.status?.settings || {}, f = $("#dfilters").checked, plat = $("#dplat").value;
+  const runs = (D.runs || []).map(r => r.status === "SUCCEEDED"
+      ? `${esc(r.label)}: <b>${r.usable}</b> videos found${r.raw > r.usable ? ` (${r.raw - r.usable} were photos or errors)` : ""}`
+      : ["READY", "RUNNING"].includes(r.status) ? `${esc(r.label)}: ${spin("still searching")}`
+      : `${esc(r.label)}: <span class="err">${esc(r.status)}${r.message ? " · " + esc(r.message) : ""}</span>`);
+  const pool = D.items.filter(i => !plat || i.platform === plat), maxAge = Date.now() - (s.max_age_days || 3650) * 864e5;
+  const n = { used: 0, views: 0, len: 0, age: 0 };
+  for (const i of pool) {
+    if (i.mark && $("#dshow").value !== "all") n.used++;
+    else if (f && (i.views ?? 0) < (s.min_views || 0)) n.views++;
+    else if (f && i.seconds != null && i.seconds > (s.max_seconds || 1e9)) n.len++;
+    else if (f && i.date && new Date(i.date) < maxAge) n.age++;
+  }
+  const why = [n.views && `${n.views} under ${fmt(s.min_views)} views`, n.len && `${n.len} longer than ${s.max_seconds}s`,
+               n.age && `${n.age} older than ${s.max_age_days} days`, n.used && `${n.used} already used or hidden`].filter(Boolean);
+  $("#ddiag").innerHTML = (runs.length ? "Last search · " + runs.join(" · ") : "") +
+    (why.length ? `<br>Hidden: ${why.join(", ")}. Lower the filters in "What to look for" or untick "Apply filters" to see them.` : "");
 }
 function dSel() {
   const n = D.sel.size;

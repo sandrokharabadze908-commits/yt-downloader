@@ -38,9 +38,9 @@ DEFAULTS = {
     "ig_accounts": [],
     "tt_accounts": [],
     "clips_per_night": 40,     # total for both platforms, split evenly
-    "min_views": 50000,
-    "max_seconds": 90,
-    "max_age_days": 30,
+    "min_views": 10000,
+    "max_seconds": 180,
+    "max_age_days": 365,
     "nightly": False,          # turned on from the Discover tab
     "hour": 5,                 # 5 AM Tbilisi time
 }
@@ -113,7 +113,13 @@ def write(key: str, value):
 
 def settings() -> dict:
     s = dict(DEFAULTS)
-    s.update(read("settings", {}) or {})
+    saved = read("settings", {}) or {}
+    # The first version's filters were too strict (hashtag searches mostly return older top clips).
+    # Move anyone still on those exact old defaults to the new ones.
+    if saved.get("v", 1) < 2 and (saved.get("min_views"), saved.get("max_seconds"), saved.get("max_age_days")) == (50000, 90, 30):
+        for k in ("min_views", "max_seconds", "max_age_days"):
+            saved.pop(k)
+    s.update(saved)
     return s
 
 
@@ -145,6 +151,7 @@ def save_settings(new: dict) -> dict:
                 s[k] = max(lo, min(hi, int(new[k])))
             except (TypeError, ValueError):
                 pass
+    s["v"] = 2
     write("settings", s)
     return s
 
@@ -202,7 +209,6 @@ def plan(s: dict) -> list[dict]:
                 inp["hashtags"] = tags
             if kws:
                 inp["searchQueries"] = kws
-                inp["searchSection"] = "/video"
             if accs:
                 inp["profiles"] = accs
                 inp["profileSorting"] = "latest"
@@ -310,7 +316,8 @@ def normalize(item: dict, kind: str) -> dict | None:
                 "author": am.get("name") or am.get("nickName") or "", "caption": (item.get("text") or "")[:300],
                 "found_by": item.get("searchQuery") or item.get("input") or ""}
     url = item.get("url")
-    is_video = item.get("type") == "Video" or item.get("productType") == "clips" or item.get("videoUrl")
+    is_video = (item.get("type") == "Video" or item.get("productType") == "clips" or item.get("videoUrl")
+                or item.get("videoDuration") or "/reel" in (url or ""))
     if not url or not is_video:
         return None
     code = item.get("shortCode") or url.rstrip("/").split("/")[-1]
@@ -325,6 +332,7 @@ def normalize(item: dict, kind: str) -> dict | None:
 
 
 _cache = {"t": 0, "items": [], "runs": []}
+ACTOR_LABELS = {"ig_hashtag": "Instagram hashtags/keywords", "ig_reels": "Instagram accounts", "tiktok": "TikTok"}
 
 
 def latest(force: bool = False, runs_per_actor: int = 4) -> dict:
@@ -335,16 +343,22 @@ def latest(force: bool = False, runs_per_actor: int = 4) -> dict:
     for kind, a in ACTORS.items():
         data = call("GET", f"/acts/{a['actor']}/runs", params={"desc": 1, "limit": runs_per_actor + 3}) or {}
         ok = 0
-        for run in data.get("items", []):
-            runs_info.append({"label": kind, "status": run.get("status"), "started": run.get("startedAt"),
-                              "finished": run.get("finishedAt"), "cost": run.get("usageTotalUsd")})
+        for idx, run in enumerate(data.get("items", [])):
+            info = {"label": ACTOR_LABELS[kind], "status": run.get("status"), "started": run.get("startedAt"),
+                    "finished": run.get("finishedAt"), "message": (run.get("statusMessage") or "")[:300],
+                    "raw": None, "usable": None,
+                    "latest": idx == 0 or (run.get("startedAt") or "")[:15] == (data["items"][0].get("startedAt") or "")[:15]}
+            runs_info.append(info)
             if run.get("status") != "SUCCEEDED" or ok >= runs_per_actor:
                 continue
             ok += 1
-            rows = call("GET", f"/datasets/{run['defaultDatasetId']}/items",
-                        params={"clean": 1, "limit": 2000, "format": "json"}, raw=True) or b"[]"
-            for it in json.loads(rows):
+            rows = json.loads(call("GET", f"/datasets/{run['defaultDatasetId']}/items",
+                                   params={"clean": 1, "limit": 2000, "format": "json"}, raw=True) or b"[]")
+            info["raw"], info["usable"] = len(rows), 0
+            for it in rows:
                 n = normalize(it, kind)
+                if n:
+                    info["usable"] += 1
                 if n and n["key"] not in by_key:
                     n["run_at"] = run.get("finishedAt")
                     by_key[n["key"]] = n

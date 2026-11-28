@@ -1273,7 +1273,7 @@ def discover_results(refresh: bool = False):
     data = apify(discover.latest, refresh)
     marks = apify(discover.seen)
     return {"items": [{**i, "mark": (marks.get(i["key"]) or {}).get("s")} for i in data["items"]],
-            "runs": data["runs"][:12]}
+            "runs": [r for r in data["runs"] if r["latest"]]}
 
 
 @app.post("/api/discover/mark")
