@@ -11,3 +11,5 @@ services:
         sync: false
       - key: ELEVENLABS_API_KEY
         sync: false
+      - key: APIFY_TOKEN
+        sync: false

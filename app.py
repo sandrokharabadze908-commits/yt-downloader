@@ -20,6 +20,7 @@ from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
+import discover
 import premiere
 import voice
 
@@ -735,15 +736,20 @@ def add_video(body: AddVideo, bg: BackgroundTasks):
     if not allowed_link(url):
         raise HTTPException(400, "Only TikTok and Instagram Reels links are supported. "
                                  "Paste a link like https://www.tiktok.com/@user/video/... or https://www.instagram.com/reel/...")
-    url = resolve_short(url)
+    return public(get(add_link(resolve_short(url))))
+
+
+def add_link(url: str, title: str = "", channel: str = "") -> str:
     vid = uuid.uuid4().hex[:10]
     with lock:
         db = load()
-        db["videos"][vid] = {"id": vid, "url": url, "embed": embed_url(url), "title": url, "script": ""}
+        db["videos"][vid] = {"id": vid, "url": url, "embed": embed_url(url), "title": title or url, "script": ""}
+        if channel:
+            db["videos"][vid]["channel"] = channel
         db["order"].append(vid)
         save(db)
     ensure_preview(vid)
-    return public(get(vid))
+    return vid
 
 
 @app.put("/api/videos/{vid}/script")
@@ -1193,6 +1199,127 @@ def build_combined(vs: list[dict], job: dict | None = None) -> Path:
         return out
     finally:
         shutil.rmtree(work, ignore_errors=True)
+
+
+# ---------- Discover: nightly Reels + TikTok search on Apify ----------
+class DiscoverSettings(BaseModel):
+    settings: dict
+
+
+class DiscoverItem(BaseModel):
+    key: str
+    url: str
+    caption: str = ""
+    author: str = ""
+
+
+class DiscoverSend(BaseModel):
+    items: list[DiscoverItem]
+    auto_ai: bool = False
+    tone: str = "funny"
+
+
+class DiscoverMark(BaseModel):
+    keys: list[str]
+    how: str = "hidden"
+
+
+def apify(fn, *a, **kw):
+    try:
+        return fn(*a, **kw)
+    except discover.ApifyError as e:
+        raise HTTPException(400, str(e)) from None
+
+
+@app.get("/api/discover/status")
+def discover_status():
+    if not discover.token():
+        return {"configured": False}
+    s = apify(discover.settings)
+    return {"configured": True, "settings": s, "estimate": discover.estimate(s),
+            "schedule": apify(discover.schedule_info), "running": apify(discover.running),
+            "timezone": discover.TIMEZONE}
+
+
+@app.post("/api/discover/estimate")
+def discover_estimate(body: DiscoverSettings):
+    s = dict(discover.DEFAULTS)
+    s.update(body.settings)
+    for k in ("hashtags", "keywords", "ig_accounts", "tt_accounts"):
+        s[k] = discover.clean_list(s.get(k), "#@" if k != "keywords" else "")
+    try:
+        s["clips_per_night"] = max(2, int(s.get("clips_per_night") or 2))
+    except (TypeError, ValueError):
+        s["clips_per_night"] = 2
+    return discover.estimate(s)
+
+
+@app.put("/api/discover/settings")
+def discover_save(body: DiscoverSettings):
+    s = apify(discover.save_settings, body.settings)
+    apify(discover.sync_schedule, s)
+    return discover_status()
+
+
+@app.post("/api/discover/run")
+def discover_run():
+    n = apify(discover.run_now, apify(discover.settings))
+    discover._cache["t"] = 0
+    return {"started": n}
+
+
+@app.get("/api/discover/results")
+def discover_results(refresh: bool = False):
+    data = apify(discover.latest, refresh)
+    marks = apify(discover.seen)
+    return {"items": [{**i, "mark": (marks.get(i["key"]) or {}).get("s")} for i in data["items"]],
+            "runs": data["runs"][:12]}
+
+
+@app.post("/api/discover/mark")
+def discover_mark(body: DiscoverMark):
+    apify(discover.mark, body.keys, body.how if body.how in ("hidden", "used", "unhide") else "hidden")
+    return {"ok": True}
+
+
+@app.post("/api/discover/send")
+def discover_send(body: DiscoverSend):
+    """Add the picked clips to the editor (newest last). Optionally start AI commentary right away."""
+    ids = []
+    for it in body.items:
+        if not allowed_link(it.url):
+            continue
+        vid = add_link(it.url, it.caption.strip()[:120], it.author)
+        ids.append(vid)
+        if body.auto_ai and os.environ.get("ANTHROPIC_API_KEY"):
+            update(vid, ai_status="working", ai_error=None)
+            AI_POOL.submit(ai_script_job, vid, "", body.tone if body.tone in TONES else "funny")
+    if ids:
+        try:
+            discover.mark([i.key for i in body.items], "used")
+        except discover.ApifyError:
+            pass
+    return {"added": len(ids)}
+
+
+THUMB_HOSTS = ("cdninstagram.com", "fbcdn.net", "tiktokcdn.com", "tiktokcdn-us.com", "tiktokcdn-eu.com",
+               "ibyteimg.com", "muscdn.com")
+
+
+@app.get("/api/discover/thumb")
+def discover_thumb(u: str):
+    """Fallback for cover images that refuse to load straight in the browser."""
+    host = (urlparse(u).hostname or "").lower()
+    if urlparse(u).scheme != "https" or not any(host == h or host.endswith("." + h) for h in THUMB_HOSTS):
+        raise HTTPException(400, "Not a cover image")
+    try:
+        b = _get(u)
+    except Exception:  # noqa: BLE001
+        raise HTTPException(404, "Cover expired") from None
+    t = image_type(b)
+    if not t:
+        raise HTTPException(404, "Cover expired")
+    return Response(b, media_type=t, headers={"Cache-Control": "max-age=86400"})
 
 
 @app.get("/healthz")

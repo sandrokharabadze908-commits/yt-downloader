@@ -49,6 +49,28 @@
   .voice .vn { font-weight:600; font-size:13px; } .voice .vi { color:var(--muted); font-size:11px; }
   .play { width:28px; height:28px; border-radius:50%; padding:0; flex:none; }
   details summary { cursor:pointer; }
+  /* tabs + discover */
+  .tabs { display:flex; gap:4px; margin-left:auto; }
+  .tab { background:none; border:1px solid transparent; color:var(--muted); font-weight:600; }
+  .tab.on { background:#2a2f3a; border-color:var(--line); color:var(--text); }
+  .dgrid2 { display:grid; grid-template-columns:repeat(auto-fit, minmax(230px, 1fr)); gap:10px; }
+  .dgrid2 label, .field { display:flex; flex-direction:column; gap:3px; font-size:12px; color:var(--muted); }
+  .dgrid2 textarea { height:64px; }
+  .field input { width:100%; }
+  #dgrid { display:grid; grid-template-columns:repeat(auto-fill, minmax(190px, 1fr)); gap:10px; }
+  .dcard { background:var(--card); border:1px solid var(--line); border-radius:10px; overflow:hidden; display:flex; flex-direction:column; }
+  .dcard.sel { border-color:var(--accent); box-shadow:0 0 0 1px var(--accent); }
+  .dcard.dim { opacity:.5; }
+  .thumb { position:relative; aspect-ratio:9/16; background:#000; cursor:pointer; }
+  .thumb img, .thumb iframe { width:100%; height:100%; object-fit:cover; border:0; display:block; }
+  .thumb .pick { position:absolute; top:8px; left:8px; width:22px; height:22px; accent-color:var(--accent); z-index:2; }
+  .thumb .badge { position:absolute; top:8px; right:8px; background:#000a; padding:1px 7px; border-radius:5px; font-size:11px; font-weight:700; }
+  .thumb .len { position:absolute; bottom:8px; right:8px; background:#000a; padding:1px 6px; border-radius:5px; font-size:11px; }
+  .thumb .big { position:absolute; inset:0; display:grid; place-items:center; font-size:40px; color:#fffc; text-shadow:0 2px 8px #000; pointer-events:none; }
+  .dinfo { padding:7px 8px; display:flex; flex-direction:column; gap:3px; font-size:12px; }
+  .stats { display:flex; gap:8px; font-weight:600; flex-wrap:wrap; }
+  .cap { color:var(--muted); display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden; }
+  .dbar { position:sticky; bottom:0; background:var(--bg); border-top:1px solid var(--line); padding:10px 20px; margin:16px -20px -100px; }
   .export { position:sticky; bottom:0; background:var(--bg); border-top:1px solid var(--line); padding:10px 20px; margin:16px -20px -100px; }
 </style>
 </head>
@@ -56,9 +78,71 @@
 <header>
   <h1><span>&#9654;</span> YT downloader</h1>
   <div class="sub">Add clips, give each a short English commentary and voiceover, then export one Premiere package for all of them at the end.</div>
+  <div class="tabs"><button class="tab on" data-tab="editor">Editor</button><button class="tab" data-tab="discover">Discover</button></div>
 </header>
 <main>
   <div id="notices"></div>
+<div id="tab-discover" style="display:none">
+  <div id="dsetup" class="panel" style="display:none">
+    <b>Set up Discover (once)</b>
+    <ol class="meta" style="margin:6px 0 0 18px; padding:0">
+      <li>Sign in at <a href="https://console.apify.com/settings/integrations" target="_blank" style="color:var(--text)">console.apify.com → Settings → API &amp; Integrations</a> and copy your <b>Personal API token</b>.</li>
+      <li>In Render, open the yt-downloader service → <b>Environment</b> → <b>Add Environment Variable</b>: key <code>APIFY_TOKEN</code>, value = the token. Save, then press <b>Manual Deploy → Deploy latest commit</b>.</li>
+      <li>Reload this page.</li>
+    </ol>
+  </div>
+  <div id="dmain" style="display:none">
+    <details class="panel" id="dsettingsBox">
+      <summary><b>What to look for</b> <span class="meta" id="dsummary"></span></summary>
+      <div class="row" style="margin:10px 0">
+        <label class="row meta"><input type="checkbox" id="d_instagram"> Instagram Reels</label>
+        <label class="row meta"><input type="checkbox" id="d_tiktok"> TikTok</label>
+      </div>
+      <div class="dgrid2">
+        <label>Hashtags (both platforms, comma or one per line)<textarea id="d_hashtags" placeholder="funnyvideos, fail, comedy"></textarea></label>
+        <label>Keywords (both platforms)<textarea id="d_keywords" placeholder="funny fails, try not to laugh"></textarea></label>
+        <label>Instagram accounts to follow<textarea id="d_ig_accounts" placeholder="username1, username2"></textarea></label>
+        <label>TikTok accounts to follow<textarea id="d_tt_accounts" placeholder="username1, username2"></textarea></label>
+      </div>
+      <div class="dgrid2" style="margin-top:10px">
+        <label class="field">Clips to find per night (both platforms together)<input type="text" id="d_clips_per_night" inputmode="numeric"></label>
+        <label class="field">Show only clips with at least this many views<input type="text" id="d_min_views" inputmode="numeric"></label>
+        <label class="field">Max length (seconds)<input type="text" id="d_max_seconds" inputmode="numeric"></label>
+        <label class="field">Posted within the last (days)<input type="text" id="d_max_age_days" inputmode="numeric"></label>
+      </div>
+      <div class="row" style="margin-top:10px">
+        <label class="row meta"><input type="checkbox" id="d_nightly"> Search automatically every night at</label>
+        <select id="d_hour"></select><span class="meta" id="dtz"></span>
+      </div>
+      <div class="meta" id="dest" style="margin-top:8px"></div>
+      <div class="row" style="margin-top:10px">
+        <button class="primary" id="dsave">Save settings</button>
+        <button id="drun">Search now</button>
+        <span class="meta" id="dmsg"></span>
+      </div>
+      <div class="meta" style="margin-top:8px">Searching runs on Apify's servers, not on this app, so your IP and accounts are never touched. Only links and stats are collected; a clip is downloaded only after you send it to the editor and export. Use only clips you have permission to use.</div>
+    </details>
+    <div class="row" style="margin-bottom:10px">
+      <select id="dsort"><option value="views">Most views</option><option value="likes">Most likes</option><option value="eng">Best like rate</option><option value="new">Newest</option></select>
+      <select id="dplat"><option value="">Both platforms</option><option value="instagram">Instagram only</option><option value="tiktok">TikTok only</option></select>
+      <select id="dshow"><option value="new">New only</option><option value="all">Include used and hidden</option></select>
+      <label class="row meta"><input type="checkbox" id="dfilters" checked> Apply view / length / age filters</label>
+      <button class="small" id="dreload">Reload results</button>
+      <span class="meta" id="dcount"></span>
+    </div>
+    <div id="dgrid"></div>
+    <div class="dbar">
+      <div class="row">
+        <button class="primary" id="dsend" disabled>Send selected to editor</button>
+        <label class="row meta"><input type="checkbox" id="dauto" checked> and start AI commentary</label>
+        <button id="dhide" disabled>Hide selected</button>
+        <button class="small" id="dnone">Clear selection</button>
+        <span class="meta" id="dsel"></span>
+      </div>
+    </div>
+  </div>
+</div>
+<div id="tab-editor">
 
   <div class="panel">
     <form class="row" id="addForm">
@@ -112,6 +196,7 @@
       <span id="msg" class="meta"></span>
     </div>
   </div>
+</div>
 </main>
 <script>
 const $ = s => document.querySelector(s);
@@ -410,6 +495,177 @@ $("#cookiesFile").onchange = async e => {
   msg(r.ok ? "Cookies added." : `<span class="err">That file didn't work. Make sure it's a cookies.txt export.</span>`);
   e.target.value = ""; refresh();
 };
+
+/* ---------- tabs ---------- */
+function showTab(t) {
+  document.querySelectorAll(".tab").forEach(b => b.classList.toggle("on", b.dataset.tab === t));
+  $("#tab-editor").style.display = t === "editor" ? "" : "none";
+  $("#tab-discover").style.display = t === "discover" ? "" : "none";
+  localStorage.setItem("ytd-tab", t);
+  if (t === "discover" && !D.loaded) dLoad();
+}
+document.querySelectorAll(".tab").forEach(b => b.onclick = () => showTab(b.dataset.tab));
+
+/* ---------- discover ---------- */
+const D = { loaded: false, items: [], sel: new Set(), status: null, timer: null };
+const LISTS = ["hashtags", "keywords", "ig_accounts", "tt_accounts"], NUMS = ["clips_per_night", "min_views", "max_seconds", "max_age_days"];
+const fmt = n => n == null ? "?" : n >= 1e6 ? (n / 1e6).toFixed(n >= 1e7 ? 0 : 1) + "M" : n >= 1e3 ? (n / 1e3).toFixed(n >= 1e4 ? 0 : 1) + "K" : String(n);
+const ago = d => { if (!d) return ""; const days = (Date.now() - new Date(d)) / 864e5; return days < 1 ? "today" : days < 2 ? "1 day ago" : days < 60 ? Math.floor(days) + " days ago" : Math.floor(days / 30) + " months ago"; };
+const when = d => d ? new Date(d).toLocaleString([], { weekday: "short", hour: "2-digit", minute: "2-digit" }) : "";
+for (let h = 0; h < 24; h++) $("#d_hour").insertAdjacentHTML("beforeend", `<option value="${h}">${String(h).padStart(2, "0")}:00</option>`);
+
+function dForm() {
+  const s = { instagram: $("#d_instagram").checked, tiktok: $("#d_tiktok").checked, nightly: $("#d_nightly").checked, hour: +$("#d_hour").value };
+  for (const k of LISTS) s[k] = $("#d_" + k).value;
+  for (const k of NUMS) s[k] = parseInt(($("#d_" + k).value || "0").replace(/[^\d]/g, "")) || 0;
+  return s;
+}
+function dFill(s) {
+  $("#d_instagram").checked = s.instagram; $("#d_tiktok").checked = s.tiktok; $("#d_nightly").checked = s.nightly; $("#d_hour").value = s.hour;
+  for (const k of LISTS) $("#d_" + k).value = (s[k] || []).join(", ");
+  for (const k of NUMS) $("#d_" + k).value = s[k];
+}
+function dEst(e) {
+  if (!e.runs.length) { $("#dest").innerHTML = `<span class="err">Nothing to search yet. Add a hashtag, keyword or account and tick a platform.</span>`; return; }
+  $("#dest").innerHTML = `Each search: about <b>${e.results}</b> clips (${e.runs.map(r => `${esc(r.label)} ${r.results}`).join(", ")}) ≈ <b>$${e.per_night.toFixed(3)}</b>. ` +
+    `Every night for a month ≈ <b>$${e.per_month.toFixed(2)}</b> ` +
+    (e.fits_free ? `<span class="good">(fits Apify's free $${e.free_monthly}/month)</span>` : `<span class="err">(more than Apify's free $${e.free_monthly}/month: lower "clips per night")</span>`) +
+    `. Apify also stops each run at a hard spending cap.`;
+  return e;
+}
+let estT;
+async function dLiveEst() {
+  clearTimeout(estT);
+  estT = setTimeout(async () => { try { D.est = dEst(await (await api("/api/discover/estimate", { method: "POST", body: JSON.stringify({ settings: dForm() }) })).json()); } catch {} }, 300);
+}
+document.querySelectorAll("#dsettingsBox input, #dsettingsBox textarea, #dsettingsBox select").forEach(x => x.addEventListener("input", dLiveEst));
+
+function dStatus(st) {
+  D.status = st;
+  $("#dsetup").style.display = st.configured ? "none" : "";
+  $("#dmain").style.display = st.configured ? "" : "none";
+  if (!st.configured) return;
+  if (!D.filled) { dFill(st.settings); D.filled = true; $("#dsettingsBox").open = !st.settings.nightly; }
+  D.est = dEst(st.estimate);
+  $("#dtz").textContent = `${st.timezone} time`;
+  const sc = st.schedule, parts = [];
+  if (st.running.length) parts.push(spin(`Searching on Apify now (${st.running.length} run${st.running.length > 1 ? "s" : ""}). Usually 1 to 5 minutes; results appear here when done.`));
+  else if (sc?.enabled) parts.push(`Nightly search is on. Next: ${when(sc.next)}.`);
+  else parts.push("Nightly search is off.");
+  $("#dsummary").innerHTML = "· " + parts.join(" ");
+  clearTimeout(D.timer);
+  if (st.running.length) { D.wasRunning = true; D.timer = setTimeout(async () => { await dLoadStatus(); }, 20000); }
+  else if (D.wasRunning) { D.wasRunning = false; dResults(true); }
+}
+async function dLoadStatus() {
+  try { dStatus(await (await api("/api/discover/status")).json()); } catch (e) { $("#dmsg").innerHTML = `<span class="err">${esc(e.message)}</span>`; }
+}
+async function dLoad() {
+  D.loaded = true;
+  await dLoadStatus();
+  if (D.status?.configured) dResults(false);
+}
+async function dResults(force) {
+  $("#dcount").innerHTML = spin("Loading results from Apify…");
+  try {
+    const r = await (await api("/api/discover/results" + (force ? "?refresh=1" : ""))).json();
+    D.items = r.items; dRender();
+  } catch (e) { $("#dcount").innerHTML = `<span class="err">${esc(e.message)}</span>`; }
+}
+function dVisible() {
+  const s = D.status?.settings || {}, f = $("#dfilters").checked, plat = $("#dplat").value, all = $("#dshow").value === "all";
+  const maxAge = Date.now() - (s.max_age_days || 3650) * 864e5;
+  let xs = D.items.filter(i => (all || !i.mark) && (!plat || i.platform === plat) &&
+    (!f || ((i.views ?? 0) >= (s.min_views || 0) && (i.seconds == null || i.seconds <= (s.max_seconds || 1e9)) && (!i.date || new Date(i.date) >= maxAge))));
+  const k = $("#dsort").value;
+  const score = i => k === "likes" ? (i.likes || 0) : k === "new" ? new Date(i.date || 0).getTime() : k === "eng" ? ((i.likes || 0) / Math.max(i.views || 0, 1000)) : (i.views || 0);
+  return xs.sort((a, b) => score(b) - score(a));
+}
+function embedOf(u) {
+  let m = u.match(/tiktok\.com\/.*?\/video\/(\d+)/); if (m) return `https://www.tiktok.com/embed/v2/${m[1]}`;
+  m = u.match(/instagram\.com\/(?:reel|reels|p)\/([\w-]+)/); return m ? `https://www.instagram.com/reel/${m[1]}/embed/` : null;
+}
+function dRender() {
+  const xs = dVisible(), g = $("#dgrid");
+  const hidden = D.items.length - xs.length;
+  $("#dcount").textContent = D.items.length ? `${xs.length} clips` + (hidden ? ` (${hidden} hidden by filters or already used)` : "") : "";
+  if (!xs.length) {
+    g.innerHTML = `<div class="empty" style="grid-column:1/-1">${D.items.length ? "No clips match. Untick the filters or show used and hidden clips." : "No results yet. Press <b>Search now</b> above, or turn on the nightly search and check back in the morning."}</div>`;
+  } else {
+    g.innerHTML = "";
+    for (const i of xs) {
+      const el = document.createElement("div");
+      el.className = "dcard" + (D.sel.has(i.key) ? " sel" : "") + (i.mark ? " dim" : "");
+      const thumb = i.thumb ? `<img loading="lazy" referrerpolicy="no-referrer" src="${esc(i.thumb)}">` : `<div class="big">▶</div>`;
+      el.innerHTML = `<div class="thumb"><input type="checkbox" class="pick" ${D.sel.has(i.key) ? "checked" : ""}>
+          <span class="badge">${i.platform === "tiktok" ? "TikTok" : "Reels"}</span>${thumb}<div class="big">▶</div>
+          ${i.seconds ? `<span class="len">${Math.floor(i.seconds / 60)}:${String(i.seconds % 60).padStart(2, "0")}</span>` : ""}</div>
+        <div class="dinfo">
+          <div class="stats"><span title="Views">👁 ${fmt(i.views)}</span><span title="Likes">♥ ${fmt(i.likes)}</span><span title="Comments">💬 ${fmt(i.comments)}</span></div>
+          <div class="meta">@${esc(i.author)} · ${ago(i.date)}${i.mark ? ` · <b>${i.mark}</b>` : ""}</div>
+          <div class="cap" title="${esc(i.caption)}">${esc(i.caption)}</div>
+          <div class="row"><a class="meta" href="${esc(i.url)}" target="_blank" rel="noopener">Open ↗</a><span class="grow" style="min-width:0"></span>
+            <button class="small hideone">${i.mark ? "Unhide" : "Hide"}</button></div>
+        </div>`;
+      const img = el.querySelector("img");
+      if (img) img.onerror = () => { if (!img.dataset.p) { img.dataset.p = 1; img.src = "/api/discover/thumb?u=" + encodeURIComponent(i.thumb); } else img.remove(); };
+      const pick = el.querySelector(".pick");
+      pick.onclick = e => { e.stopPropagation(); D.sel[pick.checked ? "add" : "delete"](i.key); el.classList.toggle("sel", pick.checked); dSel(); };
+      el.querySelector(".thumb").onclick = () => {
+        const em = embedOf(i.url); if (!em) return window.open(i.url);
+        const t = el.querySelector(".thumb"); if (t.querySelector("iframe")) return;
+        t.querySelectorAll("img,.big,.len").forEach(x => x.remove());
+        t.insertAdjacentHTML("beforeend", `<iframe src="${esc(em)}" allow="autoplay; encrypted-media; fullscreen" allowfullscreen scrolling="no"></iframe>`);
+      };
+      el.querySelector(".hideone").onclick = async () => { await dMark([i.key], i.mark ? "unhide" : "hidden"); };
+      g.appendChild(el);
+    }
+  }
+  dSel();
+}
+function dSel() {
+  const n = D.sel.size;
+  $("#dsel").textContent = n ? `${n} selected` : "Tick clips to pick them. Click a cover to play it.";
+  $("#dsend").disabled = !n; $("#dhide").disabled = !n;
+  $("#dauto").disabled = state.ai_ready === false; if (state.ai_ready === false) $("#dauto").checked = false;
+}
+async function dMark(keys, how) {
+  try {
+    await api("/api/discover/mark", { method: "POST", body: JSON.stringify({ keys, how }) });
+    for (const i of D.items) if (keys.includes(i.key)) i.mark = how === "unhide" ? null : how;
+    keys.forEach(k => D.sel.delete(k)); dRender();
+  } catch (e) { $("#dsel").innerHTML = `<span class="err">${esc(e.message)}</span>`; }
+}
+["#dsort", "#dplat", "#dshow", "#dfilters"].forEach(id => $(id).onchange = dRender);
+$("#dreload").onclick = () => { dLoadStatus(); dResults(true); };
+$("#dnone").onclick = () => { D.sel.clear(); dRender(); };
+$("#dhide").onclick = () => dMark([...D.sel], "hidden");
+$("#dsend").onclick = async () => {
+  const picked = D.items.filter(i => D.sel.has(i.key));
+  const btn = $("#dsend"); btn.disabled = true;
+  try {
+    const r = await (await api("/api/discover/send", { method: "POST", body: JSON.stringify({ items: picked.map(i => ({ key: i.key, url: i.url, caption: i.caption, author: i.author })), auto_ai: $("#dauto").checked, tone: $("#tone").value }) })).json();
+    for (const i of picked) i.mark = "used";
+    D.sel.clear(); dRender();
+    $("#dsel").innerHTML = `<span class="good">Added ${r.added} clip(s) to the editor${$("#dauto").checked ? " and started AI commentary" : ""}.</span> <a href="#" onclick="showTab('editor');return false" style="color:var(--text)">Open editor</a>`;
+    refresh();
+  } catch (e) { $("#dsel").innerHTML = `<span class="err">${esc(e.message)}</span>`; }
+  btn.disabled = false;
+};
+$("#dsave").onclick = async () => {
+  $("#dmsg").innerHTML = spin("Saving…");
+  try { dStatus(await (await api("/api/discover/settings", { method: "PUT", body: JSON.stringify({ settings: dForm() }) })).json()); D.filled = false; dFill(D.status.settings); D.filled = true;
+        $("#dmsg").innerHTML = `<span class="good">Saved${D.status.settings.nightly ? ". Apify will search every night at " + String(D.status.settings.hour).padStart(2, "0") + ":00." : "."}</span>`; }
+  catch (e) { $("#dmsg").innerHTML = `<span class="err">${esc(e.message)}</span>`; }
+};
+$("#drun").onclick = async () => {
+  if (!D.est?.runs?.length) return;
+  if (!confirm(`Search now with the SAVED settings?\n\nAbout ${D.est.results} clips, roughly $${D.est.per_night.toFixed(3)} of your Apify credit.\n\n(Press "Save settings" first if you changed anything.)`)) return;
+  $("#dmsg").innerHTML = spin("Starting…");
+  try { const r = await (await api("/api/discover/run", { method: "POST" })).json(); $("#dmsg").innerHTML = `<span class="good">Started ${r.started} search(es) on Apify.</span>`; D.wasRunning = true; setTimeout(dLoadStatus, 3000); }
+  catch (e) { $("#dmsg").innerHTML = `<span class="err">${esc(e.message)}</span>`; }
+};
+showTab(localStorage.getItem("ytd-tab") || "editor");
 
 refresh();
 setInterval(refresh, 4000);   // also keeps a free server awake while this page is open

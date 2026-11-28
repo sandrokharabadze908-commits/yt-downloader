@@ -23,6 +23,23 @@ listen to it right on the card. It uses ElevenLabs' cheapest model (Flash v2.5, 
 so roughly 80 credits per commentary), only runs when you press the button, and the same text, voice and style
 are never paid for twice. A library voice is added to your ElevenLabs account the first time you use it.
 
+## Discover tab: find Reels and TikToks automatically (optional, Apify)
+
+The **Discover** tab finds Instagram Reels and TikTok videos for you by hashtag, keyword or account, and shows them
+as a grid with views, likes, length and date, best first. Tick the ones you like and press **Send selected to
+editor** (optionally starting AI commentary right away). Clips you've sent or hidden don't show up again.
+
+The searching is done by [Apify](https://apify.com) on its own servers, so this app never scrapes Instagram or
+TikTok itself and no login of yours is used. Only links and stats are collected (no video downloads), using
+`apify/instagram-hashtag-scraper`, `apify/instagram-reel-scraper` and `clockworks/tiktok-scraper`.
+Turn on **Search automatically every night** and Apify's own scheduler runs it (default 05:00 Tbilisi time),
+even while the free Render server is asleep. Settings and the used/hidden list are saved on Apify too.
+
+Setup: copy your Personal API token from Apify (Settings > API & Integrations) and add it in Render as
+`APIFY_TOKEN`, then redeploy. The page shows the estimated cost before saving or searching; the default
+(40 clips a night across both platforms) is about $3 to $4 a month, inside Apify's free $5 monthly credit,
+and every run has a hard spending cap on Apify's side.
+
 ## Run on Render (free plan)
 
 Click **New > Blueprint** in Render, pick this repo, and fill in:
