@@ -1302,6 +1302,89 @@ def discover_send(body: DiscoverSend):
     return {"added": len(ids)}
 
 
+class LinksReq(BaseModel):
+    links: str
+
+
+def owner_from_link(url: str) -> tuple[str, str | None, str | None]:
+    """(platform, username or None, instagram reel code or None). Free methods only."""
+    url = url.strip()
+    if not re.match(r"^https?://", url):
+        url = "https://" + url
+    host = (urlparse(url).hostname or "").lower()
+    if "tiktok.com" in host:
+        url = resolve_short(url)
+        m = re.search(r"tiktok\.com/@([\w.-]+)", url)
+        if m:
+            return "tiktok", m.group(1), None
+        try:
+            d = json.loads(_get("https://www.tiktok.com/oembed?url=" + urllib.parse.quote(url, safe="")))
+            u = d.get("author_unique_id") or (re.search(r"@([\w.-]+)", d.get("author_url") or "") or [None, None])[1]
+            return "tiktok", u, None
+        except Exception:  # noqa: BLE001
+            return "tiktok", None, None
+    if "instagram.com" in host:
+        path = urlparse(url).path
+        m = re.match(r"^/([\w.]+)/(?:reel|reels|p|tv)/([\w-]+)", path)   # newer links include the username
+        if m:
+            return "instagram", m.group(1), m.group(2)
+        m = re.match(r"^/(?:reel|reels|p|tv)/([\w-]+)", path)
+        if not m:
+            m2 = re.match(r"^/([\w.]+)/?$", path)   # a profile link
+            return "instagram", (m2.group(1) if m2 and m2.group(1) not in ("explore", "reels") else None), None
+        code = m.group(1)
+        try:
+            html = _get(f"https://www.instagram.com/p/{code}/embed/captioned/").decode("utf-8", "ignore")
+            user = re.search(r'class="UsernameText"[^>]*>([^<]+)<', html) or \
+                re.search(r'"owner":\{[^{}]*"username":"([\w.]+)"', html) or \
+                re.search(r'instagram\.com/([\w.]+)/\?utm_source=ig_embed', html)
+            return "instagram", (user.group(1).strip() if user else None), code
+        except Exception:  # noqa: BLE001
+            return "instagram", None, code
+    return "", None, None
+
+
+@app.post("/api/discover/accounts-from-links")
+def accounts_from_links(body: LinksReq):
+    """Paste clips you liked (e.g. from your own Explore page): their accounts are added to the nightly search."""
+    links = re.findall(r"(?:https?://)?(?:[\w-]+\.)*(?:instagram\.com|tiktok\.com)/[^\s,]+", body.links)[:40]
+    if not links:
+        raise HTTPException(400, "Paste one or more Instagram Reel or TikTok links.")
+    found = {"instagram": [], "tiktok": []}
+    failed, need_apify = [], {}
+    for link in links:
+        plat, user, code = owner_from_link(link)
+        if user:
+            found[plat].append(user)
+        elif plat == "instagram" and code:
+            need_apify[code] = link
+        else:
+            failed.append(link)
+    if need_apify:
+        try:
+            got = discover.ig_owners(list(need_apify))
+        except discover.ApifyError:
+            got = {}
+        for code, link in need_apify.items():
+            if got.get(code):
+                found["instagram"].append(got[code])
+            else:
+                failed.append(link)
+    s = apify(discover.settings)
+    added = {"instagram": [], "tiktok": []}
+    for plat, key in (("instagram", "ig_accounts"), ("tiktok", "tt_accounts")):
+        have = [a.lower() for a in s[key]]
+        for u in discover.clean_list(found[plat]):
+            if u.lower() not in have:
+                added[plat].append(u)
+                have.append(u.lower())
+    new = {"ig_accounts": s["ig_accounts"] + added["instagram"], "tt_accounts": s["tt_accounts"] + added["tiktok"]}
+    s = apify(discover.save_settings, new)
+    apify(discover.sync_schedule, s)
+    return {"added": added, "already": {p: [u for u in discover.clean_list(found[p]) if u not in added[p]] for p in found},
+            "failed": failed, "used_apify": len(need_apify), "status": discover_status()}
+
+
 THUMB_HOSTS = ("cdninstagram.com", "fbcdn.net", "tiktokcdn.com", "tiktokcdn-us.com", "tiktokcdn-eu.com",
                "ibyteimg.com", "muscdn.com")
 

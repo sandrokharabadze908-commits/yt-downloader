@@ -133,7 +133,7 @@ def clean_list(xs, strip="#@") -> list[str]:
             x = x.rstrip("/").split("/")[-1].lstrip("@")
         if x and x.lower() not in [o.lower() for o in out]:
             out.append(x)
-    return out[:30]
+    return out[:60]
 
 
 def save_settings(new: dict) -> dict:
@@ -373,4 +373,19 @@ def running() -> list[dict]:
         data = call("GET", f"/acts/{a['actor']}/runs", params={"desc": 1, "limit": 3}) or {}
         out += [{"label": kind, "started": r.get("startedAt")} for r in data.get("items", [])
                 if r.get("status") in ("READY", "RUNNING")]
+    return out
+
+
+def ig_owners(codes: list[str]) -> dict[str, str]:
+    """Last resort when Instagram's free embed page doesn't say who posted a reel: one tiny Apify run
+    (about $0.003 per reel) that returns the reel's details, including the owner's username."""
+    if not codes:
+        return {}
+    rows = call("POST", f"/acts/{ACTORS['ig_reels']['actor']}/run-sync-get-dataset-items",
+                body={"username": [f"https://www.instagram.com/reel/{c}/" for c in codes], "resultsLimit": 1},
+                params={"maxItems": len(codes), "maxTotalChargeUsd": 0.5, "timeout": 150}, raw=True, timeout=170)
+    out = {}
+    for it in json.loads(rows or b"[]"):
+        if isinstance(it, dict) and it.get("ownerUsername"):
+            out[it.get("shortCode") or ""] = it["ownerUsername"]
     return out

@@ -92,6 +92,12 @@
     </ol>
   </div>
   <div id="dmain" style="display:none">
+    <div class="panel">
+      <b>Add accounts from clips you liked</b>
+      <span class="meta">Paste Reel or TikTok links (as many as you like, one per line), e.g. from your Explore page. Their accounts are added to the nightly search.</span>
+      <textarea id="dlinks" style="height:60px;margin-top:6px" placeholder="https://www.instagram.com/reel/...&#10;https://www.tiktok.com/@someone/video/..."></textarea>
+      <div class="row" style="margin-top:6px"><button class="primary" id="dlinksGo">Add their accounts</button><span class="meta" id="dlinksMsg"></span></div>
+    </div>
     <details class="panel" id="dsettingsBox">
       <summary><b>What to look for</b> <span class="meta" id="dsummary"></span></summary>
       <div class="row" style="margin:10px 0">
@@ -685,6 +691,25 @@ $("#drun").onclick = async () => {
   $("#dmsg").innerHTML = spin("Starting…");
   try { const r = await (await api("/api/discover/run", { method: "POST" })).json(); $("#dmsg").innerHTML = `<span class="good">Started ${r.started} search(es) on Apify.</span>`; D.wasRunning = true; setTimeout(dLoadStatus, 3000); }
   catch (e) { $("#dmsg").innerHTML = `<span class="err">${esc(e.message)}</span>`; }
+};
+$("#dlinksGo").onclick = async () => {
+  const text = $("#dlinks").value.trim(); if (!text) return;
+  const btn = $("#dlinksGo"); btn.disabled = true; $("#dlinksMsg").innerHTML = spin("Looking up who posted each clip…");
+  try {
+    const r = await (await api("/api/discover/accounts-from-links", { method: "POST", body: JSON.stringify({ links: text }) })).json();
+    const list = a => a.map(u => "@" + esc(u)).join(", ");
+    const parts = [];
+    if (r.added.instagram.length) parts.push(`<span class="good">Added Instagram: ${list(r.added.instagram)}</span>`);
+    if (r.added.tiktok.length) parts.push(`<span class="good">Added TikTok: ${list(r.added.tiktok)}</span>`);
+    const al = [...r.already.instagram, ...r.already.tiktok];
+    if (al.length) parts.push(`Already in the list: ${list(al)}`);
+    if (r.failed.length) parts.push(`<span class="err">Couldn't tell who posted ${r.failed.length} link(s): ${r.failed.map(esc).join(" ")}</span>`);
+    if (!parts.length) parts.push("Nothing new to add.");
+    $("#dlinksMsg").innerHTML = parts.join(" · ");
+    if (!r.failed.length) $("#dlinks").value = "";
+    D.filled = false; dStatus(r.status);
+  } catch (e) { $("#dlinksMsg").innerHTML = `<span class="err">${esc(e.message)}</span>`; }
+  btn.disabled = false;
 };
 showTab(localStorage.getItem("ytd-tab") || "editor");
 
