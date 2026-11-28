@@ -194,6 +194,7 @@ def embed_url(url: str) -> str | None:
     return None
 
 
+EXPORTING: list[str] = []  # running export jobs: previews wait while this isn't empty
 PREVIEW = threading.Semaphore(1)  # one preview download at a time (the free server has 512 MB of memory)
 PREVIEW_THREADS: dict[str, threading.Thread] = {}
 UA = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) "
@@ -333,6 +334,8 @@ def fetch_preview(vid: str):
     sheet = folder / "sheet.jpg"
     if sheet.exists():
         return
+    while EXPORTING:   # an export is running: it goes first (one heavy job at a time on the free server)
+        time.sleep(3)
     with PREVIEW:
         if sheet.exists():
             return
@@ -377,25 +380,40 @@ def prefetch(vid: str):
 
 
 # ---------- preparing a video (download + Premiere-friendly files). Only runs when needed. ----------
+DOWNLOAD_TIMEOUT = int(os.environ.get("DOWNLOAD_TIMEOUT", "240"))
+
+
 def download(vid: str, url: str):
-    import yt_dlp
+    """Full-quality download in a separate yt-dlp process, so a stuck download can be stopped after a time limit
+    (and its memory is freed as soon as it ends)."""
+    import sys
 
     folder = VIDEOS / vid
     folder.mkdir(exist_ok=True)
-    for old in folder.glob("source.*"):
+    for old in list(folder.glob("source.*")):
         old.unlink()
-    opts = ydl_opts(
-        outtmpl=str(folder / "source.%(ext)s"),
-        # Up to 1080p (smaller side, so vertical videos stay sharp), preferring H.264/AAC for Premiere.
-        format="bv*+ba/b",
-        # H.264 first: it goes straight into Premiere with no re-encoding (re-encoding is what uses lots of memory).
-        format_sort=["vcodec:h264", "res:1080", "acodec:aac", "ext:mp4:m4a"],
-        merge_output_format="mp4",
-        writesubtitles=True, writeautomaticsub=True, subtitleslangs=["en.*", "en"], subtitlesformat="vtt",
-    )
-    with yt_dlp.YoutubeDL(opts) as ydl:
-        info = ydl.extract_info(url, download=True)
-    src = next(p for p in folder.glob("source.*") if p.suffix in (".mp4", ".mkv", ".webm", ".mov"))
+    cmd = [sys.executable, "-m", "yt_dlp", "-J", "--no-simulate", "--no-playlist", "--no-progress", "--no-warnings",
+           "--socket-timeout", "20", "--retries", "2", "--extractor-retries", "1", "--fragment-retries", "2",
+           "-o", str(folder / "source.%(ext)s"),
+           # Up to 1080p, H.264 first: it goes straight into Premiere with no re-encoding (which uses lots of memory).
+           "-f", "bv*+ba/b", "-S", "vcodec:h264,res:1080,acodec:aac,ext:mp4:m4a", "--merge-output-format", "mp4",
+           "--write-subs", "--write-auto-subs", "--sub-langs", "en.*,en", "--sub-format", "vtt"]
+    if COOKIES.exists():
+        cmd += ["--cookies", str(COOKIES)]
+    try:
+        r = subprocess.run(cmd + [url], capture_output=True, text=True, timeout=DOWNLOAD_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        raise RuntimeError(f"The download took longer than {DOWNLOAD_TIMEOUT // 60} minutes, so it was skipped. "
+                           "The site may be slow or blocking this server. Try exporting again later.") from None
+    if r.returncode != 0:
+        raise RuntimeError((r.stderr or r.stdout or "Download failed")[-1500:])
+    try:
+        info = json.loads(r.stdout.strip().splitlines()[-1])
+    except Exception:  # noqa: BLE001
+        info = {}
+    src = next((p for p in folder.glob("source.*") if p.suffix in (".mp4", ".mkv", ".webm", ".mov")), None)
+    if src is None:
+        raise RuntimeError("Couldn't fetch this clip.")
     return info, src
 
 
@@ -419,7 +437,7 @@ def prepare(vid: str):
             else:
                 update(vid, prep_status="converting")
                 run(["ffmpeg", "-y", "-loglevel", "error", *DEC, "-i", str(src), *X264, "-c:a", "aac", "-b:a", "192k",
-                     "-movflags", "+faststart", str(final)])
+                     "-movflags", "+faststart", str(final)], timeout=600)
                 src.unlink(missing_ok=True)
             if has_audio(final):
                 run(["ffmpeg", "-y", "-loglevel", "error", "-i", str(final), "-vn", "-ac", "2", "-ar", "48000",
@@ -1047,6 +1065,30 @@ def delete(vid: str):
     return {"ok": True}
 
 
+@app.post("/api/import")
+async def import_backup(file: UploadFile = File(...)):
+    """Re-add clips and commentaries from a backup (the JSON from 'Save backup' or /api/videos)."""
+    try:
+        data = json.loads((await file.read()).decode("utf-8", "ignore"))
+    except ValueError:
+        raise HTTPException(400, "That file isn't a backup from this app.") from None
+    items = data.get("videos", []) if isinstance(data, dict) else data
+    db = load()
+    have = {v["url"] for v in db["videos"].values()}
+    added = 0
+    for it in items if isinstance(items, list) else []:
+        url = str((it or {}).get("url") or "").strip()
+        if not url or url in have or not allowed_link(url):
+            continue
+        title = str(it.get("title") or "")
+        vid = add_link(url, "" if title == url else title[:120], str(it.get("channel") or ""))
+        if (it.get("script") or "").strip():
+            update(vid, script=str(it["script"]).strip())
+        have.add(url)
+        added += 1
+    return {"added": added}
+
+
 @app.put("/api/order")
 def reorder(body: Order):
     with lock:
@@ -1180,15 +1222,20 @@ def download_all(body: Ids, bg: BackgroundTasks):
 def prepare_all_job(job: str):
     """Download any videos not downloaded yet, one by one, so the final zip can stream straight out."""
     j = JOBS[job]
-    for vid in j["ids"]:
-        v = get(vid)
-        j["current"] = v.get("title") or v["url"]
-        try:
-            prepare(vid)
-        except Exception as e:  # noqa: BLE001
-            j["failed"].append({"title": v.get("title") or v["url"], "error": str(e)[-600:]})
-        gc.collect()
-        j["done"] += 1
+    EXPORTING.append(job)
+    try:
+        for k, vid in enumerate(j["ids"], 1):
+            v = get(vid)
+            title = (v.get("title") or v["url"])[:70]
+            j["current"] = f"clip {k}: {title}" + ("" if v.get("prepared") else " (downloading)")
+            try:
+                prepare(vid)
+            except Exception as e:  # noqa: BLE001
+                j["failed"].append({"title": v.get("title") or v["url"], "error": str(e)[-600:]})
+            gc.collect()
+            j["done"] += 1
+    finally:
+        EXPORTING.remove(job)
     j["status"] = "done" if len(j["failed"]) < len(j["ids"]) else "error"
     if j["status"] == "error":
         j["error"] = "None of the videos could be downloaded."
@@ -1241,6 +1288,7 @@ def combine(body: Ids, bg: BackgroundTasks):
 
 def combine_job(job: str):
     j = JOBS[job]
+    EXPORTING.append(job)
     try:
         ok = []
         for vid in j["ids"]:
@@ -1264,6 +1312,8 @@ def combine_job(job: str):
         j.update(file=out, name="combined_premiere.zip", status="done")
     except Exception as e:  # noqa: BLE001
         j.update(status="error", error=str(e)[-600:])
+    finally:
+        EXPORTING.remove(job)
 
 
 # The combined render re-encodes every clip, which is slow on the free server's tiny CPU, so it renders at 720p

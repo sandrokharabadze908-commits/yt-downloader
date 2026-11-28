@@ -14,7 +14,7 @@
   main { padding:16px 20px 100px; max-width:1600px; margin:0 auto; }
   input[type=text], textarea, select { background:#11141a; border:1px solid var(--line); color:var(--text); border-radius:7px; padding:7px 10px; font:inherit; }
   textarea { width:100%; resize:vertical; height:96px; font-size:14px; }
-  button, .btn { background:#2a2f3a; color:var(--text); border:1px solid var(--line); border-radius:7px; padding:7px 12px; font:inherit; cursor:pointer; white-space:nowrap; }
+  button, .btn { text-decoration:none; display:inline-block; } button, .btn { background:#2a2f3a; color:var(--text); border:1px solid var(--line); border-radius:7px; padding:7px 12px; font:inherit; cursor:pointer; white-space:nowrap; }
   button:hover:not(:disabled) { border-color:#4a5163; }
   button:disabled { opacity:.45; cursor:default; }
   .primary { background:var(--accent); border-color:var(--accent); color:#fff; font-weight:600; }
@@ -156,6 +156,9 @@
       <textarea class="grow" id="url" rows="2" style="height:auto;min-height:38px" placeholder="Paste TikTok or Instagram Reels links: one, or many (one per line)" autocomplete="off"></textarea>
       <button class="primary" type="submit">Add clips</button>
       <button type="button" id="cookiesBtn" class="small">Site cookies</button>
+      <a class="btn small" href="/api/videos" download="yt-downloader-backup.json" title="Saves all links and commentaries to a file. The free server forgets everything when it restarts or redeploys.">Save backup</a>
+      <button type="button" id="importBtn" class="small" title="Loads a backup file: adds its clips and commentaries back">Import backup</button>
+      <input type="file" id="importFile" accept=".json,application/json" hidden>
       <input type="file" id="cookiesFile" accept=".txt" hidden>
     </form>
     <div class="meta" style="margin-top:6px">Adding a link only shows the clip. Nothing is downloaded until you export. Only use clips you have permission to use.</div>
@@ -500,6 +503,15 @@ $("#addForm").onsubmit = async e => {
   $("#url").value = failed.length ? failed.map(f => f.split(": ")[0]).join("\n") : ""; $("#url").oninput();
   msg(failed.length ? `<span class="err">${failed.length} link(s) not added:\n${esc(failed.join("\n"))}</span>` : urls.length > 1 ? `<span class="good">Added ${urls.length} clips.</span>` : "");
   refresh();
+};
+$("#importBtn").onclick = () => $("#importFile").click();
+$("#importFile").onchange = async e => {
+  const f = e.target.files[0]; if (!f) return;
+  const fd = new FormData(); fd.append("file", f);
+  const r = await fetch("/api/import", { method: "POST", body: fd });
+  let d = {}; try { d = await r.json(); } catch {}
+  msg(r.ok ? `<span class="good">Imported ${d.added} clip(s) with their commentaries.</span>` : `<span class="err">${esc(d.detail || "That file didn't work.")}</span>`);
+  e.target.value = ""; refresh();
 };
 $("#cookiesBtn").onclick = () => {
   if (state.cookies && confirm("Cookies are added. Press OK to remove them all, or Cancel to add cookies for another site.")) { api("/api/cookies", { method: "DELETE" }).then(refresh); return; }
