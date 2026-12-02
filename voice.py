@@ -16,7 +16,9 @@ API = "https://api.elevenlabs.io/v1"
 # Quality: "match" uses the model the Voice Library samples are made with, so the voice sounds like its preview.
 # "cheap" uses Flash v2.5: half the credits and faster, but voices drift further from their samples.
 QUALITIES = {
-    "match": {"label": "Sounds like the sample (1 credit per character)", "model": "eleven_multilingual_v2"},
+    # Eleven v3 is the default model on elevenlabs.io: more expressive and natural than v2, same 1 credit/character.
+    "v3": {"label": "Eleven v3, like the website (1 credit per character)", "model": "eleven_v3"},
+    "match": {"label": "Multilingual v2, like the library previews (1 credit per character)", "model": "eleven_multilingual_v2"},
     "cheap": {"label": "Cheaper (half the credits, less like the sample)", "model": "eleven_flash_v2_5"},
 }
 DEFAULT_VOICE = os.environ.get("ELEVENLABS_VOICE_ID", "JBFqnCBsd6RMkjVDRZzb")  # "George", a premade voice
@@ -172,12 +174,15 @@ def _speak(voice_id: str, payload: dict) -> bytes:
     return best
 
 
-def tts(text: str, voice_id: str, style: str = "sample", quality: str = "match", cache: Path | None = None) -> Path | bytes:
-    q = QUALITIES.get(quality, QUALITIES["match"])
+def tts(text: str, voice_id: str, style: str = "sample", quality: str = "v3", cache: Path | None = None) -> Path | bytes:
+    q = QUALITIES.get(quality, QUALITIES["v3"])
     payload = {"text": _clean_text(text), "model_id": q["model"]}
     if "flash" in q["model"] or "turbo" in q["model"]:
         payload["language_code"] = "en"  # only these models take a language code
     settings = STYLES.get(style, STYLES["sample"])["settings"]
+    if settings and q["model"] == "eleven_v3":
+        # v3 only takes stability, and only 0 (Creative), 0.5 (Natural) or 1 (Robust).
+        settings = {"stability": 0.0 if settings["stability"] < 0.45 else 1.0 if settings["stability"] > 0.6 else 0.5}
     if settings:
         payload["voice_settings"] = settings
     if cache is None:
@@ -191,7 +196,7 @@ def tts(text: str, voice_id: str, style: str = "sample", quality: str = "match",
     return mp3
 
 
-def build(text: str, folder: Path, voice_id: str, style: str = "sample", quality: str = "match") -> tuple[Path, float]:
+def build(text: str, folder: Path, voice_id: str, style: str = "sample", quality: str = "v3") -> tuple[Path, float]:
     """The commentary read out as one WAV. Returns (voiceover.wav, seconds).
     The same text + voice + style + quality is reused from cache, so it is never paid for twice."""
     mp3 = tts(text, voice_id, style, quality, folder / "tts")

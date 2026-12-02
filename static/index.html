@@ -169,7 +169,7 @@
       <b>Voice</b>
       <span id="curVoice" class="meta"></span>
       <select id="style" title="How the voice delivers the line"></select>
-      <select id="quality" title="Voice model"></select>
+      <select id="quality" title="Voice model. Use the same one you pick on elevenlabs.io to get the same sound."></select>
       <button class="small" id="testBtn" title="Reads one short line of your commentary in this voice (about 60-120 credits)">Test on my script</button>
       <audio id="testAudio" controls style="height:30px;display:none"></audio>
       <span class="meta" id="testMsg"></span>
@@ -338,7 +338,7 @@ function patch(el, v, i) {
   if (voBusy) st += spin("Making voiceover…");
   else if (v.vo_status === "error") st += `<span class="err">${esc(v.vo_error)}</span>`;
   else if (v.vo_stale) st += `<span class="meta">Commentary, voice or style changed. Redo the voiceover to update it.</span>`;
-  else if (v.vo_ready) st += `<span class="meta">${esc(v.voice_name || "Voice")} · ${esc((state.styles || {})[v.vo_style] || "")} · ${v.vo_quality === "cheap" ? "cheaper model" : "sample-quality model"}</span>`;
+  else if (v.vo_ready) st += `<span class="meta">${esc(v.voice_name || "Voice")} · ${esc((state.styles || {})[v.vo_style] || "")} · ${v.vo_quality === "cheap" ? "Flash model" : v.vo_quality === "match" ? "v2 model" : "v3 model"}</span>`;
   if (v.prep_status === "error") st += `<div class="err">Download failed: ${esc(v.prep_error)}</div>`;
   el.querySelector(".status").innerHTML = st;
 }
@@ -407,18 +407,18 @@ $("#bulkVO").onclick = async () => {
 
 /* ---------- voices ---------- */
 function fillStyles() {
-  for (const [id, opts, def] of [["#style", state.styles, "sample"], ["#quality", state.qualities, "match"]]) {
+  for (const [id, opts, def] of [["#style", state.styles, "sample"], ["#quality", state.qualities, "v3"]]) {
     const sel = $(id);
     if (sel.options.length || !opts) continue;
     sel.innerHTML = Object.entries(opts).map(([k, l]) => `<option value="${k}">${esc(l)}</option>`).join("");
-    const saved = localStorage.getItem(KEY + id);
+    const sk = KEY + id + (id === "#quality" ? "-v3" : ""), saved = localStorage.getItem(sk);
     sel.value = saved && opts[saved] ? saved : def;
-    sel.onchange = () => localStorage.setItem(KEY + id, sel.value);
+    sel.onchange = () => localStorage.setItem(sk, sel.value);
   }
 }
 function voiceBody() {
   return { voice_id: chosen?.id || state.default_voice, voice_name: chosen?.name || "Default voice",
-           style: $("#style").value || "sample", quality: $("#quality").value || "match" };
+           style: $("#style").value || "sample", quality: $("#quality").value || "v3" };
 }
 $("#testBtn").onclick = async () => {
   const btn = $("#testBtn"); btn.disabled = true; $("#testMsg").innerHTML = spin("Making a test line…");
