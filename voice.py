@@ -16,8 +16,9 @@ API = "https://api.elevenlabs.io/v1"
 # Quality: "match" uses the model the Voice Library samples are made with, so the voice sounds like its preview.
 # "cheap" uses Flash v2.5: half the credits and faster, but voices drift further from their samples.
 QUALITIES = {
-    # Eleven v3 is the default model on elevenlabs.io: more expressive and natural than v2, same 1 credit/character.
-    "v3": {"label": "Eleven v3, like the website (1 credit per character)", "model": "eleven_v3"},
+    # Eleven v4 is the newest model and the one selected on elevenlabs.io (model_id from ElevenLabs' v4 docs).
+    "v4": {"label": "Eleven v4, like the website", "model": "eleven_v4"},
+    "v3": {"label": "Eleven v3", "model": "eleven_v3"},
     "match": {"label": "Multilingual v2, like the library previews (1 credit per character)", "model": "eleven_multilingual_v2"},
     "cheap": {"label": "Cheaper (half the credits, less like the sample)", "model": "eleven_flash_v2_5"},
 }
@@ -174,14 +175,14 @@ def _speak(voice_id: str, payload: dict) -> bytes:
     return best
 
 
-def tts(text: str, voice_id: str, style: str = "sample", quality: str = "v3", cache: Path | None = None) -> Path | bytes:
-    q = QUALITIES.get(quality, QUALITIES["v3"])
+def tts(text: str, voice_id: str, style: str = "sample", quality: str = "v4", cache: Path | None = None) -> Path | bytes:
+    q = QUALITIES.get(quality, QUALITIES["v4"])
     payload = {"text": _clean_text(text), "model_id": q["model"]}
     if "flash" in q["model"] or "turbo" in q["model"]:
         payload["language_code"] = "en"  # only these models take a language code
     settings = STYLES.get(style, STYLES["sample"])["settings"]
-    if settings and q["model"] == "eleven_v3":
-        # v3 only takes stability, and only 0 (Creative), 0.5 (Natural) or 1 (Robust).
+    if settings and q["model"] in ("eleven_v3", "eleven_v4"):
+        # v3/v4: send only stability, as 0 (Creative), 0.5 (Natural) or 1 (Robust).
         settings = {"stability": 0.0 if settings["stability"] < 0.45 else 1.0 if settings["stability"] > 0.6 else 0.5}
     if settings:
         payload["voice_settings"] = settings
@@ -196,7 +197,7 @@ def tts(text: str, voice_id: str, style: str = "sample", quality: str = "v3", ca
     return mp3
 
 
-def build(text: str, folder: Path, voice_id: str, style: str = "sample", quality: str = "v3") -> tuple[Path, float]:
+def build(text: str, folder: Path, voice_id: str, style: str = "sample", quality: str = "v4") -> tuple[Path, float]:
     """The commentary read out as one WAV. Returns (voiceover.wav, seconds).
     The same text + voice + style + quality is reused from cache, so it is never paid for twice."""
     mp3 = tts(text, voice_id, style, quality, folder / "tts")
