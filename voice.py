@@ -77,6 +77,8 @@ def explain(code: int, body: str, path: str) -> str:
 # "sample" sends no settings, so ElevenLabs uses the voice's own saved settings (closest to its preview).
 # The others keep similarity high so the voice stays recognisable, and only change delivery.
 STYLES = {
+    # Sandro's elevenlabs.io sliders: Stability middle, Similarity 0.75, Clone strength (style) 0.
+    "website": {"label": "Like my website settings", "settings": {"stability": 0.5, "similarity_boost": 0.75, "style": 0.0}},
     "sample": {"label": "As in the sample", "settings": None},
     "lively": {"label": "Livelier", "settings": {"stability": 0.35, "similarity_boost": 0.9, "style": 0.0, "speed": 1.05}},
     "calm": {"label": "Calmer / steadier", "settings": {"stability": 0.75, "similarity_boost": 0.9, "style": 0.0, "speed": 0.97}},
@@ -175,14 +177,14 @@ def _speak(voice_id: str, payload: dict) -> bytes:
     return best
 
 
-def tts(text: str, voice_id: str, style: str = "sample", quality: str = "v4", cache: Path | None = None) -> Path | bytes:
+def tts(text: str, voice_id: str, style: str = "website", quality: str = "v4", cache: Path | None = None) -> Path | bytes:
     q = QUALITIES.get(quality, QUALITIES["v4"])
     payload = {"text": _clean_text(text), "model_id": q["model"]}
     if "flash" in q["model"] or "turbo" in q["model"]:
         payload["language_code"] = "en"  # only these models take a language code
-    settings = STYLES.get(style, STYLES["sample"])["settings"]
-    if settings and q["model"] in ("eleven_v3", "eleven_v4"):
-        # v3/v4: send only stability, as 0 (Creative), 0.5 (Natural) or 1 (Robust).
+    settings = STYLES.get(style, STYLES["website"])["settings"]
+    if settings and q["model"] == "eleven_v3":
+        # v3 only takes stability, as 0 (Creative), 0.5 (Natural) or 1 (Robust).
         settings = {"stability": 0.0 if settings["stability"] < 0.45 else 1.0 if settings["stability"] > 0.6 else 0.5}
     if settings:
         payload["voice_settings"] = settings
@@ -197,7 +199,7 @@ def tts(text: str, voice_id: str, style: str = "sample", quality: str = "v4", ca
     return mp3
 
 
-def build(text: str, folder: Path, voice_id: str, style: str = "sample", quality: str = "v4") -> tuple[Path, float]:
+def build(text: str, folder: Path, voice_id: str, style: str = "website", quality: str = "v4") -> tuple[Path, float]:
     """The commentary read out as one WAV. Returns (voiceover.wav, seconds).
     The same text + voice + style + quality is reused from cache, so it is never paid for twice."""
     mp3 = tts(text, voice_id, style, quality, folder / "tts")

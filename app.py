@@ -991,7 +991,7 @@ class ScriptReq(BaseModel):
 class VoiceReq(BaseModel):
     voice_id: str = ""
     voice_name: str = ""
-    style: str = "sample"
+    style: str = "website"
     quality: str = "v4"
 
 
@@ -1108,7 +1108,7 @@ def make_voiceover(vid: str, body: VoiceReq, bg: BackgroundTasks):
     if not (v.get("script") or "").strip():
         raise HTTPException(400, "Write or generate a script first.")
     voice_ref = re.sub(r"[^A-Za-z0-9:]", "", body.voice_id) or voice.DEFAULT_VOICE
-    style = body.style if body.style in voice.STYLES else "sample"
+    style = body.style if body.style in voice.STYLES else "website"
     quality = body.quality if body.quality in voice.QUALITIES else "v4"
     update(vid, vo_status="working", vo_error=None, voice_id=voice_ref, voice_name=body.voice_name[:60],
            vo_style=style, vo_quality=quality)
@@ -1142,7 +1142,7 @@ def bulk_voiceover(body: VoiceReq):
     if not voice.key():
         raise HTTPException(400, "Add ELEVENLABS_API_KEY in Render to make voiceovers.")
     voice_ref = re.sub(r"[^A-Za-z0-9:]", "", body.voice_id) or voice.DEFAULT_VOICE
-    style = body.style if body.style in voice.STYLES else "sample"
+    style = body.style if body.style in voice.STYLES else "website"
     quality = body.quality if body.quality in voice.QUALITIES else "v4"
     db = load()
     todo = [i for i in db["order"] if (db["videos"][i].get("script") or "").strip()
@@ -1184,7 +1184,7 @@ def voice_test(body: VoiceTest):
     voice_ref = re.sub(r"[^A-Za-z0-9:]", "", body.voice_id) or voice.DEFAULT_VOICE
     try:
         mp3 = voice.tts(text, resolve_voice(voice_ref, body.voice_name),
-                        body.style if body.style in voice.STYLES else "sample",
+                        body.style if body.style in voice.STYLES else "website",
                         body.quality if body.quality in voice.QUALITIES else "v4", TEST_CACHE)
     except Exception as e:  # noqa: BLE001
         raise HTTPException(502, str(e)) from e

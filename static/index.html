@@ -407,18 +407,18 @@ $("#bulkVO").onclick = async () => {
 
 /* ---------- voices ---------- */
 function fillStyles() {
-  for (const [id, opts, def] of [["#style", state.styles, "sample"], ["#quality", state.qualities, "v4"]]) {
+  for (const [id, opts, def] of [["#style", state.styles, "website"], ["#quality", state.qualities, "v4"]]) {
     const sel = $(id);
     if (sel.options.length || !opts) continue;
     sel.innerHTML = Object.entries(opts).map(([k, l]) => `<option value="${k}">${esc(l)}</option>`).join("");
-    const sk = KEY + id + (id === "#quality" ? "-v4" : ""), saved = localStorage.getItem(sk);
+    const sk = KEY + id + "-v4", saved = localStorage.getItem(sk);
     sel.value = saved && opts[saved] ? saved : def;
     sel.onchange = () => localStorage.setItem(sk, sel.value);
   }
 }
 function voiceBody() {
   return { voice_id: chosen?.id || state.default_voice, voice_name: chosen?.name || "Default voice",
-           style: $("#style").value || "sample", quality: $("#quality").value || "v4" };
+           style: $("#style").value || "website", quality: $("#quality").value || "v4" };
 }
 $("#testBtn").onclick = async () => {
   const btn = $("#testBtn"); btn.disabled = true; $("#testMsg").innerHTML = spin("Making a test line…");
