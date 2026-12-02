@@ -383,7 +383,7 @@ def fetch_preview(vid: str):
         # One ffmpeg pass: 8 evenly spaced frames, small, tiled 4x2 into a single image.
         run(["ffmpeg", "-y", "-loglevel", "error", "-threads", "1", "-i", str(src), "-vf",
              f"fps=8/{max(dur, 1):.3f},scale=300:-2,tile=4x2", "-frames:v", "1", "-q:v", "5", str(sheet)])
-        update(vid, **fields)
+        update(vid, preview_error=None, **fields)
     finally:
         PREVIEW.release()
 
@@ -943,6 +943,11 @@ def public(v: dict) -> dict:
     d = {k: v.get(k) for k in ("id", "url", "embed", "title", "channel", "thumbnail", "duration",
                                 "script", "prepared", "prep_status", "prep_error", "ai_status", "ai_error",
                                 "vo_status", "vo_error", "voice_id", "voice_name", "vo_style", "vo_quality", "vo_hash")}
+    folder = VIDEOS / v["id"]
+    # A local copy to play on the page (Instagram's embed player often refuses to load on other sites).
+    d["has_preview"] = preview_file(v["id"]) is not None
+    d["has_cover"] = (folder / "cover").exists()
+    d["preview_error"] = v.get("preview_error")
     d["vo_ready"] = has_vo(v)
     d["vo_stale"] = (VIDEOS / v["id"] / "voiceover.wav").exists() and not d["vo_ready"]
     d["script_chars"] = len((v.get("script") or "").strip())
@@ -1116,6 +1121,38 @@ def voice_test(body: VoiceTest):
     except Exception as e:  # noqa: BLE001
         raise HTTPException(502, str(e)) from e
     return FileResponse(mp3, media_type="audio/mpeg", headers={"X-Test-Text": urllib.parse.quote(text)})
+    return {"ok": True}
+
+
+def preview_file(vid: str) -> Path | None:
+    """The small low-res copy grabbed when the link was added, once it is complete (the 8-moment sheet comes after)."""
+    folder = VIDEOS / vid
+    if not (folder / "sheet.jpg").exists():
+        return None
+    return next((p for p in folder.glob("preview.*") if p.suffix in (".mp4", ".webm", ".mov")), None)
+
+
+@app.get("/api/videos/{vid}/preview")
+def preview_media(vid: str):
+    p = preview_file(vid)
+    if p is None:
+        raise HTTPException(404)
+    return FileResponse(p, media_type="video/webm" if p.suffix == ".webm" else "video/mp4")
+
+
+@app.get("/api/videos/{vid}/cover")
+def cover_image(vid: str):
+    p = VIDEOS / vid / "cover"
+    if not p.exists():
+        raise HTTPException(404)
+    return FileResponse(p, media_type=get(vid).get("cover_type") or "image/jpeg")
+
+
+@app.post("/api/videos/{vid}/retry-preview")
+def retry_preview(vid: str):
+    get(vid)
+    update(vid, preview_error=None)
+    ensure_preview(vid)
     return {"ok": True}
 
 

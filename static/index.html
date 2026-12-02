@@ -268,7 +268,7 @@ function build(v) {
       <button class="icon left" title="Move earlier">◀</button><button class="icon right" title="Move later">▶</button>
       <button class="icon del" title="Remove">✕</button></div>
     <div class="pwrap"></div>
-    <textarea class="script" placeholder="Commentary after this clip (25–30 words, English)…"></textarea>
+    <textarea class="script" placeholder="Commentary after this clip (10–30 words, English)…"></textarea>
     <div class="row"><span class="meta wc"></span><span class="grow"></span>
       <button class="small primary gen">AI write</button>
       <button class="small vo">Voiceover</button></div>
@@ -297,12 +297,25 @@ function patch(el, v, i) {
   el.querySelector(".title").title = v.title || v.url;
   el.querySelector(".left").style.visibility = i > 0 ? "visible" : "hidden";
   el.querySelector(".right").style.visibility = i < state.videos.length - 1 ? "visible" : "hidden";
-  const pw = el.querySelector(".pwrap"), want = v.prepared ? "file" : (v.embed ? "embed" : "none");
+  // Play our own copy of the clip. Instagram's embed player refuses to load on other sites ("link may be broken"),
+  // so it is never used for Instagram; while the copy downloads, the cover image is shown instead.
+  const insta = /instagram\.com/.test(v.url || "");
+  const want = v.prepared ? "file" : v.has_preview ? "preview" : (v.embed && !insta) ? "embed"
+    : v.has_cover ? (v.preview_error ? "cover-err" : "cover") : (v.preview_error ? "err" : "wait");
+  const pw = el.querySelector(".pwrap");
   if (pw.dataset.mode !== want) {
     pw.dataset.mode = want;
+    const note = want.endsWith("err")
+      ? `<div style="position:absolute;left:0;right:0;bottom:0;padding:8px;background:rgba(0,0,0,.75);color:#eee;font-size:12px">Couldn't load the video preview. <a href="#" class="rprev">Try again</a> · <a href="${esc(v.url)}" target="_blank" rel="noopener">Open original</a></div>`
+      : `<div style="position:absolute;left:0;right:0;bottom:0;padding:8px;background:rgba(0,0,0,.6);color:#ccc;font-size:12px">Loading video preview…</div>`;
+    pw.style.position = "relative";
     pw.innerHTML = want === "file" ? `<video class="player" controls playsinline preload="metadata" src="/api/videos/${v.id}/media"></video>`
+      : want === "preview" ? `<video class="player" controls playsinline preload="metadata" src="/api/videos/${v.id}/preview"></video>`
       : want === "embed" ? `<iframe class="player" src="${esc(v.embed)}" allow="autoplay; encrypted-media; fullscreen" allowfullscreen scrolling="no" loading="lazy"></iframe>`
-      : `<div class="player" style="display:grid;place-items:center;color:#888">No preview</div>`;
+      : want.startsWith("cover") ? `<img class="player" src="/api/videos/${v.id}/cover" alt="">${note}`
+      : `<div class="player" style="display:grid;place-items:center;color:#888">${want === "err" ? "" : "Loading video preview…"}</div>${want === "err" ? note : ""}`;
+    const r = pw.querySelector(".rprev");
+    if (r) r.onclick = async e => { e.preventDefault(); pw.dataset.mode = ""; await api(`/api/videos/${v.id}/retry-preview`, { method: "POST" }); refresh(); };
   }
   const ta = el.querySelector(".script");
   if (!dirty.has(v.id) && document.activeElement !== ta && ta.value !== (v.script || "")) ta.value = v.script || "";
@@ -613,7 +626,7 @@ function dVisible() {
 }
 function embedOf(u) {
   let m = u.match(/tiktok\.com\/.*?\/video\/(\d+)/); if (m) return `https://www.tiktok.com/embed/v2/${m[1]}`;
-  m = u.match(/instagram\.com\/(?:reel|reels|p)\/([\w-]+)/); return m ? `https://www.instagram.com/reel/${m[1]}/embed/` : null;
+  return null;  // Instagram's embed refuses to load on other sites: open the post in a new tab instead
 }
 function dRender() {
   const xs = dVisible(), g = $("#dgrid");
