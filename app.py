@@ -565,7 +565,44 @@ Examples of the energy wanted (different clips):
 - "That cat didn't fall off the counter. It staged a hostile takeover of the floor, and the vase was just collateral damage."
 """
 
+# "My channel style": learned from Sandro's reference compilations (style/commentary_style.md).
+# To retrain, edit that file (or send new transcripts) and redeploy.
+STYLE_FILE = Path(__file__).resolve().parent / "style" / "commentary_style.md"
+STYLE_GUIDE = STYLE_FILE.read_text(encoding="utf-8") if STYLE_FILE.exists() else ""
+CHANNEL_MIN, CHANNEL_MAX = 10, 30
+
+CHANNEL_SYSTEM = f"""You are the narrator of a YouTube compilation channel built from TikTok videos and Instagram Reels
+(mostly people getting caught: cheaters, liars, terrible excuses, public meltdowns). Each clip plays, then your line
+is read as a voiceover right after it, before the next clip.
+
+Write in EXACTLY the channel's established voice, described in the style guide below. Study the reference lines:
+match their rhythm, length, slang and structure, but write a NEW line for this clip. Never copy a reference line.
+
+<style_guide>
+{STYLE_GUIDE}
+</style_guide>
+
+How to write the line:
+- Find the single most absurd detail (the excuse, the hiding spot, the number, the quote, the reaction).
+- Recap it in a few words, ideally echoing the person's own words back at them, then reframe it
+  ("That's not X. That's Y.", ironic praise, excuse demolition) and land a short verdict or an audience question.
+- If the transcript gives a name, use it ("Ben, that excuse never stood a chance.").
+- Talk like the narrator in the examples: conversational, "bro", "my man", "sir", "ma'am", "buddy" are welcome.
+- Ask the audience a question ("Would you buy that? Tell me below.") on roughly one clip in four, not every clip.
+- If the clip is not a cheating/caught clip, keep the same voice and devices and roast whatever happened.
+
+Rules:
+- {CHANNEL_MIN} to {CHANNEL_MAX} words (sweet spot 14 to 25), complete sentences; short verdict fragments like
+  "Busted." or "Cold." count as sentences.
+- Stay true to what actually happens in the clip. Exaggerate the reaction, never invent facts.
+- Roast choices and excuses, never looks, body, race, religion, gender, sexuality, disability or nationality.
+  No slurs, no swearing, nothing sexual or graphic.
+- No emojis, hashtags, stage directions, timestamps, or quotation marks around the whole line.
+- ALWAYS write in natural English, even if the clip, caption or transcript uses another language.
+"""
+
 TONES = {
+    "channel": "Tone: the channel's own trained style from the style guide (recap, reframe, verdict).",
     "savage": "Tone: savage and smart. Ruthless, clever roast of the situation and the choices made, with a "
               "punchline that stings (never about looks or identity).",
     "funny": "Tone: funny and playful, like a quick-witted comedian reacting, with a clever twist at the end.",
@@ -596,15 +633,23 @@ def complete(text: str) -> bool:
     return bool(re.search(r"[.!?…][\"'”’)\]]*\s*$", text.strip()))
 
 
-def problems_with(text: str) -> list[str]:
+def word_range(tone: str) -> tuple[int, int, int]:
+    """(hard minimum, asked-for minimum, maximum) words for a tone."""
+    if tone == "channel":
+        return CHANNEL_MIN, CHANNEL_MIN, CHANNEL_MAX
+    return MIN_WORDS, MIN_WORDS + 5, MAX_WORDS
+
+
+def problems_with(text: str, tone: str = "savage") -> list[str]:
     p = []
     if not is_english_script(text):
         p.append("It must be written in English.")
     n = word_count(text)
-    if n > MAX_WORDS:
-        p.append(f"It is {n} words; it must be {MIN_WORDS + 5} to {MAX_WORDS} words.")
-    elif n < MIN_WORDS:
-        p.append(f"It is only {n} words; it must be {MIN_WORDS + 5} to {MAX_WORDS} words.")
+    lo, ask, hi = word_range(tone)
+    if n > hi:
+        p.append(f"It is {n} words; it must be {ask} to {hi} words.")
+    elif n < lo:
+        p.append(f"It is only {n} words; it must be {ask} to {hi} words.")
     if not complete(text):
         p.append("It must end with a complete sentence.")
     return p
@@ -623,6 +668,15 @@ HOOK_STYLES = ["a fake breaking-news headline", "a mock award or trophy", "a dea
                "a courtroom verdict", "a sports stat or scoreboard", "a fake movie or documentary title",
                "a rhetorical question", "a fake product review with a star rating", "a weather or traffic report",
                "a nature-documentary narrator line", "a fake historical record", "an insurance claim description"]
+CHANNEL_DEVICES = ["a recap of the person's own excuse, then the fact that kills it",
+                   "a direct address to the person ('Sir,', 'Ma'am,', 'Buddy,', or their name)",
+                   "the key detail stated flatly, then a one-word verdict",
+                   "ironic praise ('Honestly, best excuse I've heard all week.')",
+                   "a rule-of-three recap of the absurd details",
+                   "a 'That's not X. That's Y.' reframe",
+                   "'Bro' or 'My man' and what he thought would happen",
+                   "the exact moment it went wrong ('The second she said...')",
+                   "a soul-left-the-body style exaggeration of the reaction"]
 OPENER_LOCK = threading.Lock()
 RESERVED_OPENERS: dict[str, str] = {}   # vid -> opener of a commentary just written (bulk runs write in parallel)
 
@@ -650,8 +704,11 @@ def openers_in_use(vid: str) -> dict[str, str]:
     return out
 
 
-def write_script(vid: str, extra: str = "", tone: str = "savage") -> str:
+def write_script(vid: str, extra: str = "", tone: str = "channel") -> str:
     import anthropic
+
+    tone = tone if tone in TONES else "channel"
+    _, ask, hi = word_range(tone)
 
     v = get(vid)
     sheet, cover = VIDEOS / vid / "sheet.jpg", VIDEOS / vid / "cover"
@@ -680,15 +737,16 @@ def write_script(vid: str, extra: str = "", tone: str = "savage") -> str:
         f"Clip title/caption: {v.get('title')}\nCreator: {v.get('channel')}\nLength: {v.get('duration') or 0:.1f} seconds\n"
         f"Description: {(v.get('description') or v.get('caption') or '')[:1000]}\n\nTranscript:\n{transcript}\n\n"
         + (f"The editor's own draft (improve it, keep its best idea):\n{draft}\n\n" if draft else "")
-        + TONES.get(tone, TONES["savage"]) + "\n\n"
+        + TONES[tone] + "\n\n"
         + (f"Lines already used for other clips in this compilation (don't reuse their openers or jokes):\n{others}\n\n"
            if others else "")
         + (("Openers already taken in this compilation. Your first words must NOT start like any of these "
             "(no 'Ma'am', 'Sir' or other address hook if one is listed): "
             + "; ".join(sorted(set(used.values()))) + "\n\n") if used else "")
-        + f"For variety, try opening with {random.choice(HOOK_STYLES)} (or anything fresher that fits).\n\n"
+        + (f"For variety, try opening with {random.choice(CHANNEL_DEVICES)}.\n\n" if tone == "channel" else
+           f"For variety, try opening with {random.choice(HOOK_STYLES)} (or anything fresher that fits).\n\n")
         + (f"Extra instructions from the editor: {extra}\n\n" if extra else "")
-        + f"Write the commentary now, in English, 25 to {MAX_WORDS} words.")})
+        + f"Write the commentary now, in English, {ask} to {hi} words.")})
 
     client = anthropic.Anthropic()
     first = [{"role": "user", "content": content}]
@@ -700,7 +758,9 @@ def write_script(vid: str, extra: str = "", tone: str = "savage") -> str:
         with client.beta.messages.stream(
             model=MODEL,
             max_tokens=8000,
-            system=SYSTEM,
+            # The long channel style guide is cached, so bulk runs only pay for it once every few minutes.
+            system=[{"type": "text", "text": CHANNEL_SYSTEM if tone == "channel" else SYSTEM,
+                     "cache_control": {"type": "ephemeral"}}],
             # A 30-word blurb needs little deliberation: low effort keeps it fast and cheap.
             output_config={"effort": "low", "format": {"type": "json_schema", "schema": SCRIPT_SCHEMA}},
             messages=messages,
@@ -715,7 +775,7 @@ def write_script(vid: str, extra: str = "", tone: str = "savage") -> str:
             messages = first
             continue
         text = re.sub(r"\s+", " ", text).strip().strip('"').strip()
-        issues = problems_with(text)
+        issues = problems_with(text, tone)
         with OPENER_LOCK:
             clash = opener(text) in openers_in_use(vid)
             if not issues and (not clash or attempt == 3):
@@ -728,13 +788,13 @@ def write_script(vid: str, extra: str = "", tone: str = "savage") -> str:
         # Show it what was wrong and ask for a complete, correctly sized version.
         messages = first + [{"role": "assistant", "content": msg.content},
                             {"role": "user", "content": " ".join(issues) + " Rewrite the whole commentary as "
-                             f"complete sentences, {MIN_WORDS + 5} to {MAX_WORDS} words, in English."}]
+                             f"complete sentences, {ask} to {hi} words, in English."}]
     # Still not right after several tries: use whole sentences only, never a sentence cut in half.
     for text in reversed(candidates):
         if is_english_script(text):
-            if 12 <= word_count(text) <= MAX_WORDS and complete(text):
+            if min(12, ask) <= word_count(text) <= hi and complete(text):
                 return text
-            trimmed = trim_to_sentences(text)
+            trimmed = trim_to_sentences(text, hi)
             if trimmed:
                 return trimmed
     raise RuntimeError("The AI couldn't get this one right. Please press the button again.")
@@ -786,7 +846,7 @@ def caption_segments(v: dict, offset: float) -> list[dict]:
 
 
 # ---------- background actions (all on demand) ----------
-def ai_script_job(vid: str, extra: str, tone: str = "savage"):
+def ai_script_job(vid: str, extra: str, tone: str = "channel"):
     try:
         update(vid, ai_status="working", ai_error=None)
         # Usually ready already (it starts when the link is added). Never wait more than 8-12 seconds:
@@ -853,7 +913,7 @@ class AddVideo(BaseModel):
 
 class AIReq(BaseModel):
     instructions: str = ""
-    tone: str = "savage"
+    tone: str = "channel"
 
 
 class ScriptReq(BaseModel):
@@ -938,7 +998,7 @@ def ai_script(vid: str, body: AIReq, bg: BackgroundTasks):
     if not os.environ.get("ANTHROPIC_API_KEY"):
         raise HTTPException(400, "Add ANTHROPIC_API_KEY in Render to use AI scripts.")
     update(vid, ai_status="working", ai_error=None)
-    bg.add_task(ai_script_job, vid, body.instructions.strip(), body.tone if body.tone in TONES else "savage")
+    bg.add_task(ai_script_job, vid, body.instructions.strip(), body.tone if body.tone in TONES else "channel")
     return {"ok": True}
 
 
@@ -999,7 +1059,7 @@ def bulk_ai(body: AIReq):
             and db["videos"][i].get("ai_status") not in ("working", "writing")]
     for vid in todo:
         update(vid, ai_status="working", ai_error=None)
-        AI_POOL.submit(ai_script_job, vid, "", body.tone if body.tone in TONES else "savage")
+        AI_POOL.submit(ai_script_job, vid, "", body.tone if body.tone in TONES else "channel")
     return {"started": len(todo)}
 
 
@@ -1444,7 +1504,7 @@ class DiscoverItem(BaseModel):
 class DiscoverSend(BaseModel):
     items: list[DiscoverItem]
     auto_ai: bool = False
-    tone: str = "savage"
+    tone: str = "channel"
 
 
 class DiscoverMark(BaseModel):
@@ -1522,7 +1582,7 @@ def discover_send(body: DiscoverSend):
         ids.append(vid)
         if body.auto_ai and os.environ.get("ANTHROPIC_API_KEY"):
             update(vid, ai_status="working", ai_error=None)
-            AI_POOL.submit(ai_script_job, vid, "", body.tone if body.tone in TONES else "savage")
+            AI_POOL.submit(ai_script_job, vid, "", body.tone if body.tone in TONES else "channel")
     if ids:
         try:
             discover.mark([i.key for i in body.items], "used")

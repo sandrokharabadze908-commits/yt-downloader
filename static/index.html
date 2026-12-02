@@ -190,7 +190,7 @@
 
   <div class="row" style="margin-bottom:10px">
     <label class="meta">AI tone</label>
-    <select id="tone" title="The style of the AI commentary"><option value="savage">Savage &amp; smart</option><option value="funny">Funny</option><option value="sarcastic">Sarcastic / deadpan</option><option value="hype">Hype commentator</option><option value="wholesome">Wholesome</option></select>
+    <select id="tone" title="The style of the AI commentary"><option value="channel">My channel style (trained)</option><option value="savage">Savage &amp; smart</option><option value="funny">Funny</option><option value="sarcastic">Sarcastic / deadpan</option><option value="hype">Hype commentator</option><option value="wholesome">Wholesome</option></select>
     <button id="bulkAI" class="primary">AI commentary for all clips</button>
     <button id="bulkVO">Voiceover for all clips</button>
     <span class="meta" id="bulkMsg"></span>
@@ -373,8 +373,8 @@ function bulkStatus() {
   $("#bulkMsg").innerHTML = parts.join(" · ");
   return needVO;
 }
-$("#tone").value = localStorage.getItem("ytd-tone-v2") || "savage";
-$("#tone").onchange = () => localStorage.setItem("ytd-tone-v2", $("#tone").value);
+$("#tone").value = localStorage.getItem("ytd-tone-v3") || "channel";
+$("#tone").onchange = () => localStorage.setItem("ytd-tone-v3", $("#tone").value);
 $("#bulkAI").onclick = async () => {
   for (const id of dirty) { const ta = cards.get(id)?.querySelector(".script"); if (ta) await saveScript(id, ta); }
   try { const r = await (await api("/api/bulk/ai", { method: "POST", body: JSON.stringify({ tone: $("#tone").value }) })).json(); $("#bulkMsg").innerHTML = spin(`Writing ${r.started} commentaries…`); refresh(); }
