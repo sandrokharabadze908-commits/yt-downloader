@@ -306,7 +306,7 @@ function patch(el, v, i) {
   if (pw.dataset.mode !== want) {
     pw.dataset.mode = want;
     const note = want.endsWith("err")
-      ? `<div style="position:absolute;left:0;right:0;bottom:0;padding:8px;background:rgba(0,0,0,.75);color:#eee;font-size:12px">Couldn't load the video preview. <a href="#" class="rprev">Try again</a> · <a href="${esc(v.url)}" target="_blank" rel="noopener">Open original</a></div>`
+      ? `<div style="position:absolute;left:0;right:0;bottom:0;padding:8px;background:rgba(0,0,0,.75);color:#eee;font-size:12px;max-height:60%;overflow:auto">Couldn't load the video preview: ${esc((v.preview_error || "").slice(0, 220))} <a href="#" class="rprev">Try again</a> · <a href="${esc(v.url)}" target="_blank" rel="noopener">Open original</a></div>`
       : `<div style="position:absolute;left:0;right:0;bottom:0;padding:8px;background:rgba(0,0,0,.6);color:#ccc;font-size:12px">Loading video preview…</div>`;
     pw.style.position = "relative";
     pw.innerHTML = want === "file" ? `<video class="player" controls playsinline preload="metadata" src="/api/videos/${v.id}/media"></video>`

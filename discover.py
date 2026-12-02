@@ -322,7 +322,7 @@ def normalize(item: dict, kind: str) -> dict | None:
         return None
     code = item.get("shortCode") or url.rstrip("/").split("/")[-1]
     return {"key": f"ig:{code}", "platform": "instagram", "url": f"https://www.instagram.com/reel/{code}/",
-            "thumb": item.get("displayUrl"),
+            "thumb": item.get("displayUrl"), "video": item.get("videoUrl"),
             "views": _num(item.get("videoPlayCount"), item.get("igPlayCount"), item.get("videoViewCount")),
             "likes": _num(item.get("likesCount")), "comments": _num(item.get("commentsCount")),
             "shares": _num(item.get("sharesCount"), item.get("reshareCount")),

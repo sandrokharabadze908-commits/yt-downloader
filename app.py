@@ -310,6 +310,61 @@ def quick_look(vid: str):
         update(vid, **fields)
 
 
+def instagram_video_url(url: str) -> str | None:
+    """A direct link to the clip's mp4 without yt-dlp, for when Instagram blocks yt-dlp on this server.
+    1) Instagram's public embed page (free; it is how the cover image already loads). 2) Apify, if APIFY_TOKEN is
+    set (about $0.003, covered by Apify's free monthly credit)."""
+    m = re.search(r"instagram\.com/(?:[\w.]+/)?(?:reel|reels|p|tv)/([\w-]+)", url)
+    if not m:
+        return None
+    try:
+        html = _get(f"https://www.instagram.com/p/{m.group(1)}/embed/captioned/", timeout=15).decode("utf-8", "ignore")
+        v = re.search(r'video_url\\*"\s*:\s*\\*"(https?:.+?)\\*"', html)
+        if v:
+            raw = v.group(1)
+            for _ in range(3):
+                raw = raw.replace("\\\\", "\\")
+            raw = raw.replace("\\/", "/").replace("\\u0026", "&").replace("&amp;", "&")
+            if raw.startswith("http"):
+                return raw
+    except Exception:  # noqa: BLE001
+        pass
+    if discover.token():
+        try:
+            d = discover.lookup(url)
+            if d and d.get("video"):
+                return d["video"]
+        except Exception:  # noqa: BLE001
+            pass
+    return None
+
+
+def fetch_direct(url: str, dest: Path, limit: int = 300_000_000) -> bool:
+    """Stream a direct video link to disk. True if it looks like a real video file."""
+    req = urllib.request.Request(url, headers={**UA, "Referer": "https://www.instagram.com/"})
+    with urllib.request.urlopen(req, timeout=60) as r, open(dest, "wb") as f:
+        n = 0
+        while chunk := r.read(1 << 16):
+            n += len(chunk)
+            if n > limit:
+                break
+            f.write(chunk)
+    return dest.stat().st_size > 10_000
+
+
+def instagram_fallback(url: str, dest: Path) -> bool:
+    if "instagram.com" not in url:
+        return False
+    vurl = instagram_video_url(url)
+    if not vurl:
+        return False
+    try:
+        return fetch_direct(vurl, dest)
+    except Exception:  # noqa: BLE001
+        dest.unlink(missing_ok=True)
+        return False
+
+
 def ensure_preview(vid: str, wait: float = 0) -> bool:
     """Start the background preview (once) and wait up to `wait` seconds. True if the 8-moment sheet is ready."""
     sheet = VIDEOS / vid / "sheet.jpg"
@@ -360,14 +415,21 @@ def fetch_preview(vid: str):
             cmd += ["--cookies", str(COOKIES)]
         try:
             r = subprocess.run(cmd + [v["url"]], capture_output=True, text=True, timeout=90)
+            failed, why = r.returncode != 0, (r.stderr or r.stdout or "Couldn't fetch this clip.")
         except subprocess.TimeoutExpired:
-            raise RuntimeError("The site took too long to answer. Please try again in a minute.") from None
-        if r.returncode != 0:
-            raise RuntimeError(friendly_error(r.stderr or r.stdout or "Couldn't fetch this clip."))
-        try:
-            info = json.loads(r.stdout.strip().splitlines()[-1])
-        except Exception:  # noqa: BLE001
-            info = {}
+            r, failed, why = None, True, "The site took too long to answer. Please try again in a minute."
+        info = {}
+        if failed:
+            # Instagram often blocks yt-dlp on cloud servers: get the mp4 straight from Instagram instead.
+            for old in folder.glob("preview.*"):
+                old.unlink()
+            if not instagram_fallback(v["url"], folder / "preview.mp4"):
+                raise RuntimeError(friendly_error(why))
+        else:
+            try:
+                info = json.loads(r.stdout.strip().splitlines()[-1])
+            except Exception:  # noqa: BLE001
+                info = {}
         fields = {"channel": info.get("uploader") or "", "thumbnail": info.get("thumbnail"),
                   "description": info.get("description") or ""}
         if v.get("title") in (None, "", v["url"]):
@@ -421,9 +483,15 @@ def download(vid: str, url: str):
     try:
         r = subprocess.run(cmd + [url], capture_output=True, text=True, timeout=DOWNLOAD_TIMEOUT)
     except subprocess.TimeoutExpired:
+        if instagram_fallback(url, folder / "source.mp4"):
+            return {}, folder / "source.mp4"
         raise RuntimeError(f"The download took longer than {DOWNLOAD_TIMEOUT // 60} minutes, so it was skipped. "
                            "The site may be slow or blocking this server. Try exporting again later.") from None
     if r.returncode != 0:
+        for old in list(folder.glob("source.*")):
+            old.unlink()
+        if instagram_fallback(url, folder / "source.mp4"):   # Instagram blocked yt-dlp: fetch the mp4 directly
+            return {}, folder / "source.mp4"
         raise RuntimeError((r.stderr or r.stdout or "Download failed")[-1500:])
     try:
         info = json.loads(r.stdout.strip().splitlines()[-1])
