@@ -200,7 +200,9 @@
 
   <div class="export">
     <div class="row">
-      <button id="exportBtn" class="primary">Export Premiere package (all clips)</button>
+      <button id="styleBtn" class="primary" title="A ready-made Premiere timeline in your editing style: intro overlay, each clip with blurred background, replay commentary with SideEye, jump transitions, Subscribe CTA after clip 3, and each creator's @handle bottom left">Export Premiere project (my style)</button>
+      <label class="meta" title="The folder on your computer that holds your SideEye files (intro, replay overlay, talk loop, jump transition + sfx, Subscribe CTA). Premiere links them from there.">Avatar files folder <input type="text" id="assetsDir" spellcheck="false" style="width:230px;padding:4px 8px"></label>
+      <button id="exportBtn">Export Premiere package (all clips)</button>
       <button id="combineBtn" title="Renders one finished video: each clip, then its commentary over the clip's last frame">Render one combined video</button>
       <span id="counts" class="meta"></span>
       <span id="msg" class="meta"></span>
@@ -268,6 +270,7 @@ function build(v) {
       <button class="icon left" title="Move earlier">◀</button><button class="icon right" title="Move later">▶</button>
       <button class="icon del" title="Remove">✕</button></div>
     <div class="pwrap"></div>
+    <label class="credit meta" title="Shown bottom left on your video while this clip plays (copyright credit). Fix it here if it's wrong.">Credit <input type="text" class="handle" placeholder="@username" spellcheck="false" style="width:70%;padding:3px 7px"></label>
     <textarea class="script" placeholder="Commentary after this clip (10–30 words, English)…"></textarea>
     <div class="row"><span class="meta wc"></span><span class="grow"></span>
       <button class="small primary gen">AI write</button>
@@ -278,6 +281,11 @@ function build(v) {
   let t;
   ta.oninput = () => { dirty.add(v.id); wc(el); clearTimeout(t); t = setTimeout(() => saveScript(v.id, ta), 700); };
   ta.onblur = () => { if (dirty.has(v.id)) saveScript(v.id, ta); };
+  const hd = el.querySelector(".handle");
+  hd.onchange = async () => {
+    try { await api(`/api/videos/${v.id}/handle`, { method: "PUT", body: JSON.stringify({ handle: hd.value }) }); refresh(); }
+    catch (e) { msg(`<span class="err">${esc(e.message)}</span>`); }
+  };
   el.querySelector(".gen").onclick = () => genAI(v.id, el);
   el.querySelector(".vo").onclick = () => genVO(v.id, el);
   el.querySelector(".del").onclick = async () => { if (confirm("Remove this clip?")) { await api(`/api/videos/${v.id}`, { method: "DELETE" }); refresh(); } };
@@ -317,6 +325,8 @@ function patch(el, v, i) {
     const r = pw.querySelector(".rprev");
     if (r) r.onclick = async e => { e.preventDefault(); pw.dataset.mode = ""; await api(`/api/videos/${v.id}/retry-preview`, { method: "POST" }); refresh(); };
   }
+  const hd = el.querySelector(".handle");
+  if (document.activeElement !== hd) hd.value = v.handle ? "@" + v.handle : "";
   const ta = el.querySelector(".script");
   if (!dirty.has(v.id) && document.activeElement !== ta && ta.value !== (v.script || "")) ta.value = v.script || "";
   wc(el);
@@ -480,13 +490,13 @@ async function waitJob(job, onTick) {
     if (j.status === "done") return j;
   }
 }
-async function runExport(path, btn, doneText) {
+async function runExport(path, btn, doneText, extra = {}) {
   if (!state.videos.length) return msg("Add some clips first.");
   const missing = state.videos.filter(v => !(v.script || "").trim()).length;
   if (missing && !confirm(`${missing} clip(s) have no commentary yet. Export anyway?`)) return;
   btn.disabled = true;
   try {
-    const { job } = await (await api(path, { method: "POST", body: JSON.stringify({ ids: [] }) })).json();
+    const { job } = await (await api(path, { method: "POST", body: JSON.stringify({ ids: [], ...extra }) })).json();
     const t0 = Date.now();
     const j = await waitJob(job, j => {
       const mins = Math.floor((Date.now() - t0) / 60000), secs = Math.floor((Date.now() - t0) / 1000) % 60;
@@ -497,6 +507,13 @@ async function runExport(path, btn, doneText) {
   } catch (e) { msg(`<span class="err">${esc(e.message)}</span>`); }
   btn.disabled = false; refresh();
 }
+$("#assetsDir").value = localStorage.getItem("ytd-assets") || "/Users/skharabadze/Desktop";
+$("#assetsDir").onchange = () => localStorage.setItem("ytd-assets", $("#assetsDir").value.trim());
+$("#styleBtn").onclick = () => {
+  const noHandle = state.videos.filter(v => !v.handle).length;
+  if (noHandle) msg(`${noHandle} clip(s) have no @handle yet. The app looks them up during the export; any it can't find are listed in READ_ME_MY_STYLE.txt.`);
+  runExport("/api/export-style", $("#styleBtn"), "Your Premiere project (my style) is downloading. Unzip it and import MY_STYLE_timeline.xml.", { assets_dir: $("#assetsDir").value.trim() });
+};
 $("#exportBtn").onclick = () => runExport("/api/download-all", $("#exportBtn"), "Your Premiere package is downloading.");
 $("#combineBtn").onclick = () => confirm("Rendering one combined video re-encodes every clip. On the free server that takes roughly 1 to 3 minutes per clip, at 720p.\n\nFor full quality and a much faster result, use 'Export Premiere package' instead.\n\nRender anyway?") && runExport("/api/combine", $("#combineBtn"), "Your combined video package is downloading.");
 

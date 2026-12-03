@@ -4,3 +4,4 @@ python-multipart>=0.0.9
 anthropic>=2.14
 yt-dlp>=2026.11.23
 starlette>=0.39  # resumable file downloads (Range requests)
+pillow>=11

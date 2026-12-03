@@ -14,6 +14,18 @@ A web app for making commentary videos from TikTok videos and Instagram Reels.
 
 Use it only for videos you own or have permission to use.
 
+## Export Premiere project (my style)
+
+**Export Premiere project (my style)** builds `MY_STYLE_timeline.xml` (1920x1080, 30 fps) in Sandro's editing
+style, learned from his finished compilation: the Intro-FROM-TO overlay for 0:00-0:07 (preview clips and text are
+added by hand), then each clip with a blurred copy behind it, its commentary as a "replay" (clip small on the right,
+SideEye talk loop on the left, Replay overlay, voiceover), the 1 s avatar jump transition with its sfx between clips,
+the Subscribe CTA after clip 3, and a jump transition at the end. V5 is left empty for captions. V6 shows each
+creator's `@handle` bottom left while their clip is on screen (copyright credit; PNGs in `Credits/`).
+The handle is read from the link, the platform's public page or the download, and can be fixed on each card.
+The avatar files are linked from the folder typed next to the button (default: the Desktop, where they were).
+Layout rules live in `premiere_style.py`.
+
 ## AI voiceover (optional, ElevenLabs)
 
 Add `ELEVENLABS_API_KEY` in Render (Environment tab). Pick a voice at the top of the page from your own

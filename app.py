@@ -23,8 +23,10 @@ from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
+import credits
 import discover
 import premiere
+import premiere_style
 import voice
 
 DATA = Path(os.environ.get("DATA_DIR", "./data")).resolve()
@@ -254,6 +256,50 @@ def apify_look(vid: str) -> bool:
     return bool((VIDEOS / vid / "cover").exists() or fields.get("caption"))
 
 
+def handle_from_url(url: str) -> str:
+    """The creator's username when the link itself names it (instagram.com/<user>/reel/..., tiktok.com/@<user>/...)."""
+    m = re.search(r"tiktok\.com/@([\w.\-]+)", url or "")
+    if m:
+        return m.group(1)
+    m = re.search(r"instagram\.com/([\w.]+)/(?:reel|reels|p|tv)/", url or "")
+    if m and m.group(1).lower() not in ("reel", "reels", "p", "tv", "explore", "stories"):
+        return m.group(1)
+    return ""
+
+
+def handle_from_info(url: str, info: dict) -> str:
+    """yt-dlp details: Instagram keeps the username in 'channel', TikTok in 'uploader'."""
+    key = "uploader" if "tiktok.com" in (url or "") else "channel"
+    h = str(info.get(key) or "").strip().lstrip("@")
+    return h if re.fullmatch(r"[\w.\-]{1,40}", h) else ""
+
+
+def find_handle(vid: str) -> str:
+    """The @handle to credit on the video. Uses what is known already; otherwise one quick public lookup (free)."""
+    v = get(vid)
+    if v.get("handle"):
+        return v["handle"]
+    h = handle_from_url(v["url"])
+    if not h:
+        try:
+            if "tiktok.com" in v["url"]:
+                d = json.loads(_get("https://www.tiktok.com/oembed?url=" + urllib.parse.quote(v["url"], safe="")))
+                h = d.get("author_unique_id") or ""
+            else:
+                m = re.search(r"instagram\.com/(?:[\w.]+/)?(?:reel|reels|p|tv)/([\w-]+)", v["url"])
+                if m:
+                    html = _get(f"https://www.instagram.com/p/{m.group(1)}/embed/captioned/").decode("utf-8", "ignore")
+                    u = re.search(r'class="UsernameText"[^>]*>([^<]+)<', html)
+                    h = u.group(1).strip() if u else ""
+        except Exception:  # noqa: BLE001
+            h = ""
+    if not h and re.fullmatch(r"[\w.\-]{1,40}", (v.get("channel") or "").lstrip("@")):
+        h = v["channel"].lstrip("@")   # Discover and the embed page store the username here
+    if h:
+        update(vid, handle=h)
+    return h
+
+
 def quick_look(vid: str):
     """A couple of seconds, no yt-dlp: the clip's caption and cover image from the platform's public embed data.
     Used when the low-res copy is slow or blocked, so AI write never waits long."""
@@ -269,7 +315,8 @@ def quick_look(vid: str):
             pass
         elif "tiktok.com" in url:
             d = json.loads(_get("https://www.tiktok.com/oembed?url=" + urllib.parse.quote(url, safe="")))
-            fields = {"caption": d.get("title") or "", "channel": d.get("author_name") or ""}
+            fields = {"caption": d.get("title") or "", "channel": d.get("author_name") or "",
+                      "handle": v.get("handle") or d.get("author_unique_id") or ""}
             thumb_url = d.get("thumbnail_url")
         else:
             m = re.search(r"instagram\.com/(?:[\w.]+/)?(?:reel|reels|p|tv)/([\w-]+)", url)
@@ -284,6 +331,8 @@ def quick_look(vid: str):
                 user = re.search(r'class="UsernameText"[^>]*>([^<]+)<', html)
                 if user:
                     fields["channel"] = user.group(1)
+                    if not v.get("handle"):
+                        fields["handle"] = user.group(1).strip()
     except Exception:  # noqa: BLE001
         pass
     if thumb_url and not (folder / "cover").exists():
@@ -432,6 +481,8 @@ def fetch_preview(vid: str):
                 info = {}
         fields = {"channel": info.get("uploader") or "", "thumbnail": info.get("thumbnail"),
                   "description": info.get("description") or ""}
+        if not v.get("handle") and handle_from_info(v["url"], info):
+            fields["handle"] = handle_from_info(v["url"], info)
         if v.get("title") in (None, "", v["url"]):
             fields["title"] = (info.get("title") or info.get("description") or "Untitled")[:120]
         if not v.get("embed") and info.get("webpage_url"):
@@ -541,6 +592,8 @@ def prepare(vid: str, on_start=None):
             for k in ("thumbnail", "description"):
                 if info.get(k) and not get(vid).get(k):
                     fields[k] = info[k]
+            if not get(vid).get("handle") and handle_from_info(v["url"], info):
+                fields["handle"] = handle_from_info(v["url"], info)
             update(vid, **fields)
         except Exception as e:
             msg = friendly_error(str(e))
@@ -1010,7 +1063,7 @@ class Ids(BaseModel):
 def public(v: dict) -> dict:
     d = {k: v.get(k) for k in ("id", "url", "embed", "title", "channel", "thumbnail", "duration",
                                 "script", "prepared", "prep_status", "prep_error", "ai_status", "ai_error",
-                                "vo_status", "vo_error", "voice_id", "voice_name", "vo_style", "vo_quality", "vo_hash")}
+                                "vo_status", "vo_error", "voice_id", "voice_name", "vo_style", "vo_quality", "vo_hash", "handle")}
     folder = VIDEOS / v["id"]
     # A local copy to play on the page (Instagram's embed player often refuses to load on other sites).
     d["has_preview"] = preview_file(v["id"]) is not None
@@ -1047,7 +1100,8 @@ def add_link(url: str, title: str = "", channel: str = "", caption: str = "", co
     vid = uuid.uuid4().hex[:10]
     with lock:
         db = load()
-        db["videos"][vid] = {"id": vid, "url": url, "embed": embed_url(url), "title": title or url, "script": ""}
+        db["videos"][vid] = {"id": vid, "url": url, "embed": embed_url(url), "title": title or url, "script": "",
+                             "handle": handle_from_url(url)}
         for k, val in (("channel", channel), ("caption", caption), ("cover_url", cover_url)):
             if val:
                 db["videos"][vid][k] = val
@@ -1056,6 +1110,21 @@ def add_link(url: str, title: str = "", channel: str = "", caption: str = "", co
     if preview:
         ensure_preview(vid)
     return vid
+
+
+class HandleReq(BaseModel):
+    handle: str = ""
+
+
+@app.put("/api/videos/{vid}/handle")
+def save_handle(vid: str, body: HandleReq):
+    """The @handle credited bottom left on the video (fix it here when the automatic one is wrong)."""
+    get(vid)
+    h = body.handle.strip().lstrip("@").strip()
+    if h and not re.fullmatch(r"[\w.\-]{1,40}", h):
+        raise HTTPException(400, "A handle can only have letters, numbers, dots, dashes and underscores.")
+    update(vid, handle=h)
+    return public(get(vid))
 
 
 @app.put("/api/videos/{vid}/script")
@@ -1273,6 +1342,8 @@ async def import_backup(file: UploadFile = File(...)):
         vid = add_link(url, "" if title == url else title[:120], str(it.get("channel") or ""), preview=not has_script)
         if (it.get("script") or "").strip():
             update(vid, script=str(it["script"]).strip())
+        if re.fullmatch(r"@?[\w.\-]{1,40}", str(it.get("handle") or "")):
+            update(vid, handle=str(it["handle"]).lstrip("@"))
         have.add(url)
         added += 1
     return {"added": added}
@@ -1408,6 +1479,25 @@ def download_all(body: Ids, bg: BackgroundTasks):
     return {"job": job}
 
 
+class StyleExport(BaseModel):
+    ids: list[str] = []
+    assets_dir: str = ""
+
+
+@app.post("/api/export-style")
+def export_style(body: StyleExport, bg: BackgroundTasks):
+    """Premiere project in Sandro's editing style (see premiere_style.py): same clip folders as 'all',
+    plus MY_STYLE_timeline.xml and the @handle credit images."""
+    db = load()
+    ids = [i for i in (body.ids or db["order"]) if i in db["videos"]]
+    if not ids:
+        raise HTTPException(400, "Add some videos first.")
+    job = new_job("style", ids)
+    JOBS[job]["assets_dir"] = body.assets_dir.strip() or "Assets"
+    bg.add_task(prepare_all_job, job)
+    return {"job": job}
+
+
 def prepare_all_job(job: str):
     """Download any videos not downloaded yet, one by one, so the final zip can stream straight out."""
     j = JOBS[job]
@@ -1427,17 +1517,18 @@ def prepare_all_job(job: str):
             # Write the zip to disk once, so the browser gets a normal file with a known size that it can
             # resume if the connection drops (a live-streamed zip can't be resumed).
             j["current"] = "Packing the zip file"
-            for old in EXPORTS.glob("*_all_videos_premiere.zip"):
+            for old in EXPORTS.glob("*_premiere.zip"):
                 old.unlink(missing_ok=True)   # keep the small free disk tidy
-            out = EXPORTS / f"{job}_all_videos_premiere.zip"
+            name = "my_style_premiere.zip" if j["kind"] == "style" else "all_videos_premiere.zip"
+            out = EXPORTS / f"{job}_{name}"
             try:
                 with zipfile.ZipFile(out, "w", zipfile.ZIP_STORED, allowZip64=True) as z:
-                    for arc, src in all_entries(j):
+                    for arc, src in (style_entries(j) if j["kind"] == "style" else all_entries(j)):
                         if isinstance(src, Path):
                             z.write(src, arc)
                         else:
                             z.writestr(arc, src)
-                j.update(file=str(out), name="all_videos_premiere.zip", current="")
+                j.update(file=str(out), name=name, current="")
             except Exception:  # noqa: BLE001 - e.g. disk full: fall back to streaming the zip
                 out.unlink(missing_ok=True)
     finally:
@@ -1470,6 +1561,62 @@ def all_entries(j: dict):
             f"- {f['title']}\n  {f['error']}" for f in j["failed"])
 
 
+def picture_box(vid: str) -> tuple[int, int, int, int] | None:
+    """The part of the frame that holds the picture, without black bars (e.g. a landscape video posted inside a
+    vertical frame). Samples a few seconds with ffmpeg's cropdetect; None means the whole frame."""
+    v = get(vid)
+    if "box" in v:
+        return tuple(v["box"]) if v["box"] else None
+    w, h, dur = v.get("width") or 0, v.get("height") or 0, v.get("duration") or 0
+    box = None
+    try:
+        r = subprocess.run(["ffmpeg", "-hide_banner", *DEC, "-ss", f"{max(0.0, dur / 2 - 2):.2f}", "-t", "4",
+                            "-i", str(VIDEOS / vid / "video.mp4"), "-vf", "cropdetect=limit=24:round=2:reset=0",
+                            "-an", "-f", "null", "-"], capture_output=True, text=True, timeout=60)
+        found = re.findall(r"crop=(\d+):(\d+):(\d+):(\d+)", r.stderr)
+        if found and w and h:
+            _, ch, _, cy = map(int, found[-1])
+            # Only black bars above and below count (dark scenery at the sides fools cropdetect), and only real
+            # ones: together at least 12% of the height, with a picture that is still a sensible size.
+            if h * 0.15 < ch < h * 0.88:
+                box = (0, cy, w, ch)
+    except Exception:  # noqa: BLE001
+        box = None
+    update(vid, box=list(box) if box else None)
+    return box
+
+
+def style_entries(j: dict):
+    """The 'all' package (one folder per clip), plus the styled timeline and the @handle credit images."""
+    db = load()
+    vs = [db["videos"][i] for i in j["ids"] if db["videos"].get(i, {}).get("prepared")]
+    clips, missing = [], []
+    for k, v in enumerate(vs, 1):
+        j["current"] = f"Laying out clip {k} of {len(vs)}"
+        folder_name = f"{k:02d}_{safe_name(v.get('title') or 'video')}/"
+        b = block(v, folder_name)
+        handle = find_handle(v["id"])
+        credit = None
+        if handle:
+            png = VIDEOS / v["id"] / "credit.png"
+            credits.png(handle, png)
+            credit = f"Credits/{k:02d}_{safe_name(handle)}.png"
+        else:
+            missing.append(v.get("title") or v["url"])
+        v = get(v["id"])
+        clips.append({**b, "fps": v.get("fps"), "box": picture_box(v["id"]), "vo_s": v.get("vo_duration") or 0,
+                      "handle": handle, "credit": credit})
+    if vs:
+        yield "MY_STYLE_timeline.xml", premiere_style.build("My style compilation", clips, j.get("assets_dir") or "Assets")
+        for k, (v, c) in enumerate(zip(vs, clips), 1):
+            if c["credit"]:
+                yield c["credit"], VIDEOS / v["id"] / "credit.png"
+        yield "READ_ME_MY_STYLE.txt", premiere_style.README + (
+            "\nNo @handle found for (add it on the card and export again):\n" + "\n".join(f"- {m}" for m in missing)
+            if missing else "")
+    yield from all_entries(j)
+
+
 @app.get("/api/jobs/{job}/download")
 def job_download(job: str):
     j = JOBS.get(job)
@@ -1478,8 +1625,10 @@ def job_download(job: str):
     if j.get("file") and Path(j["file"]).exists():
         # A real file: the browser sees its size and can resume an interrupted download.
         return FileResponse(j["file"], filename=j["name"], media_type="application/zip")
-    return StreamingResponse(stream_zip(all_entries(j)), media_type="application/zip",
-                             headers={"Content-Disposition": 'attachment; filename="all_videos_premiere.zip"'})
+    style = j["kind"] == "style"
+    return StreamingResponse(stream_zip(style_entries(j) if style else all_entries(j)), media_type="application/zip",
+                             headers={"Content-Disposition": 'attachment; filename="%s"' % (
+                                 "my_style_premiere.zip" if style else "all_videos_premiere.zip")})
 
 
 @app.post("/api/combine")
