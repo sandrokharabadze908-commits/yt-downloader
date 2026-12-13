@@ -200,9 +200,9 @@
 
   <div class="export">
     <div class="row">
-      <button id="styleBtn" class="primary" title="A ready-made Premiere timeline in your editing style: intro overlay, each clip with blurred background, replay commentary with SideEye, jump transitions, Subscribe CTA after clip 3, and each creator's @handle bottom left">Export Premiere project (my style)</button>
+      <button id="styleBtn" class="primary" title="A ready-made Premiere timeline in your editing style: intro overlay, each clip with blurred background, replay commentary with SideEye, jump transitions, Subscribe CTA after clip 3, and each creator's @handle bottom left">Export Premiere project (my style: SideEye + effects)</button>
       <label class="meta" title="The folder on your computer that holds your SideEye files (intro, replay overlay, talk loop, jump transition + sfx, Subscribe CTA). Premiere links them from there.">Avatar files folder <input type="text" id="assetsDir" spellcheck="false" style="width:230px;padding:4px 8px"></label>
-      <button id="exportBtn">Export Premiere package (all clips)</button>
+      <button id="exportBtn" title="Only the clips, voiceovers and a basic timeline. No SideEye, no effects. Use 'my style' for those.">Plain package, no effects</button>
       <button id="combineBtn" title="Renders one finished video: each clip, then its commentary over the clip's last frame">Render one combined video</button>
       <span id="counts" class="meta"></span>
       <span id="msg" class="meta"></span>
@@ -245,7 +245,7 @@ function render() {
   fillStyles();
   showChosen();
   const done = state.videos.filter(v => (v.script || "").trim()).length, vo = state.videos.filter(v => v.vo_ready).length;
-  $("#exportBtn").textContent = `Export Premiere package (all ${state.videos.length} clips)`;
+  $("#exportBtn").textContent = `Plain package, no effects (${state.videos.length} clips)`;
   $("#counts").textContent = state.videos.length ? `${done} of ${state.videos.length} have commentary · ${vo} have voiceover ·` : "";
 
   bulkStatus();
