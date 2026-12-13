@@ -1597,7 +1597,7 @@ def prepare_all_job(job: str):
         j["error"] = "None of the videos could be downloaded."
 
 
-def all_entries(j: dict):
+def all_entries(j: dict, plain_timeline: bool = True):
     db = load()
     vs = [db["videos"][i] for i in j["ids"] if db["videos"].get(i, {}).get("prepared")]
     blocks, caps, texts, t = [], [], [], 0.0
@@ -1609,12 +1609,14 @@ def all_entries(j: dict):
         t += (v.get("duration") or 0) + commentary_length(v)
     if vs:
         w, h, _ = canvas(vs)
-        yield "COMPILATION_timeline.xml", premiere.xmeml("Compilation", blocks, 30, w, h)
+        if plain_timeline:   # the "my style" package has only MY_STYLE_timeline.xml, so the wrong one can't be opened
+            yield "COMPILATION_timeline.xml", premiere.xmeml("Compilation", blocks, 30, w, h)
         yield "COMPILATION_captions.srt", premiere.srt(caps)
         yield "COMPILATION_script.txt", "\n".join(texts)
     for k, v in enumerate(vs, 1):
         yield from package_entries(v, f"{k:02d}_{safe_name(v.get('title') or 'video')}/")
-    yield "READ_ME_FIRST.txt", premiere.README_ALL
+    if plain_timeline:
+        yield "READ_ME_FIRST.txt", premiere.README_ALL
     if j["failed"]:
         yield "NOT_INCLUDED.txt", "These videos could not be downloaded:\n\n" + "\n\n".join(
             f"- {f['title']}\n  {f['error']}" for f in j["failed"])
@@ -1673,7 +1675,7 @@ def style_entries(j: dict):
         yield "READ_ME_MY_STYLE.txt", premiere_style.README + (
             "\nNo @handle found for (add it on the card and export again):\n" + "\n".join(f"- {m}" for m in missing)
             if missing else "")
-    yield from all_entries(j)
+    yield from all_entries(j, plain_timeline=False)
 
 
 @app.get("/api/jobs/{job}/download")
