@@ -221,6 +221,31 @@ def image_type(b: bytes) -> str | None:
     return None
 
 
+LOGIN_WALL = re.compile(r"^\s*(?:log\s*in|login|sign\s*up)\b.*instagram|^\s*instagram\s*$|^\s*(?:log\s*in|login)\s*$", re.I)
+
+
+def is_login_wall(text: str | None) -> bool:
+    """Instagram shows its login page instead of the post to servers it doesn't trust. Its title is useless."""
+    return bool(text) and bool(LOGIN_WALL.search(text.strip()))
+
+
+def html_is_login_wall(html: str) -> bool:
+    return ("/accounts/login" in html and "EmbeddedMedia" not in html and "video_url" not in html) or \
+        bool(re.search(r"<title>\s*(?:Login|Log in)\s*[•·|-]\s*Instagram", html, re.I))
+
+
+def ig_code(url: str) -> str:
+    m = re.search(r"instagram\.com/(?:[\w.]+/)?(?:reel|reels|p|tv)/([\w-]+)", url or "")
+    return m.group(1) if m else ""
+
+
+def fallback_title(v: dict) -> str:
+    if "instagram.com" in v.get("url", ""):
+        h = v.get("handle")
+        return f"Instagram reel{' by @' + h if h else ''} · {ig_code(v['url'])}"
+    return v.get("url", "")
+
+
 def _save_cover(folder: Path, url: str, fields: dict) -> bool:
     try:
         b = _get(url)
@@ -322,6 +347,8 @@ def quick_look(vid: str):
             m = re.search(r"instagram\.com/(?:[\w.]+/)?(?:reel|reels|p|tv)/([\w-]+)", url)
             if m:
                 html = _get(f"https://www.instagram.com/p/{m.group(1)}/embed/captioned/").decode("utf-8", "ignore")
+                if html_is_login_wall(html):
+                    raise RuntimeError("login wall")
                 img = re.search(r'class="EmbeddedMediaImage"[^>]*src="([^"]+)"', html) or \
                     re.search(r'<img[^>]+src="([^"]+)"[^>]*class="EmbeddedMediaImage"', html)
                 thumb_url = img and img.group(1).replace("&amp;", "&")
@@ -345,6 +372,8 @@ def quick_look(vid: str):
                 html = r.read(2_000_000).decode("utf-8", "ignore")
             img = re.search(r'<meta[^>]+property="og:image"[^>]+content="([^"]+)"', html)
             desc = re.search(r'<meta[^>]+property="og:(?:title|description)"[^>]+content="([^"]+)"', html)
+            if html_is_login_wall(html) or (desc and is_login_wall(desc.group(1))):
+                img = desc = None   # Instagram's login page, not the post: its logo and "Login • Instagram" are useless
             if img:
                 _save_cover(folder, img.group(1).replace("&amp;", "&"), fields)
             if desc and not fields.get("caption"):
@@ -352,7 +381,9 @@ def quick_look(vid: str):
                 fields["caption"] = _h.unescape(desc.group(1))[:1500]
         except Exception:  # noqa: BLE001
             pass
-    if fields.get("caption") and v.get("title") in (None, "", url):
+    if is_login_wall(fields.get("caption")):
+        fields.pop("caption")
+    if fields.get("caption") and (v.get("title") in (None, "", url) or is_login_wall(v.get("title"))):
         fields["title"] = fields["caption"][:120]
     fields = {k: val for k, val in fields.items() if val}
     if fields:
@@ -438,6 +469,7 @@ def fetch_preview(vid: str):
     sheet = folder / "sheet.jpg"
     if sheet.exists():
         return
+    update(vid, preview_state="queued")
     while True:
         while EXPORTING:   # an export is running: it goes first (one heavy job at a time on the free server)
             time.sleep(3)
@@ -451,9 +483,14 @@ def fetch_preview(vid: str):
         if sheet.exists():
             return
         v = get(vid)
+        update(vid, preview_state="downloading")
         folder.mkdir(parents=True, exist_ok=True)
         for old in folder.glob("preview.*"):
             old.unlink()
+        insta = "instagram.com" in v["url"]
+        # Instagram without cookies: yt-dlp is almost always blocked on cloud servers, so try the quick direct
+        # route (Instagram's public embed data) first. It takes a few seconds and is free.
+        direct = insta and not COOKIES.exists() and instagram_fallback(v["url"], folder / "preview.mp4")
         # Separate process with a hard time limit, so a stuck site can never hold up the queue (or an export).
         import sys
         cmd = [sys.executable, "-m", "yt_dlp", "-J", "--no-simulate", "--no-playlist", "--no-progress",
@@ -462,19 +499,30 @@ def fetch_preview(vid: str):
                "--merge-output-format", "mp4"]
         if COOKIES.exists():
             cmd += ["--cookies", str(COOKIES)]
-        try:
-            r = subprocess.run(cmd + [v["url"]], capture_output=True, text=True, timeout=90)
-            failed, why = r.returncode != 0, (r.stderr or r.stdout or "Couldn't fetch this clip.")
-        except subprocess.TimeoutExpired:
-            r, failed, why = None, True, "The site took too long to answer. Please try again in a minute."
+        r, failed, why = None, False, ""
+        if not direct:
+            try:
+                r = subprocess.run(cmd + [v["url"]], capture_output=True, text=True, timeout=45 if insta else 90)
+                failed, why = r.returncode != 0, (r.stderr or r.stdout or "Couldn't fetch this clip.")
+            except subprocess.TimeoutExpired:
+                failed, why = True, "The site took too long to answer. Please try again in a minute."
         info = {}
         if failed:
             # Instagram often blocks yt-dlp on cloud servers: get the mp4 straight from Instagram instead.
             for old in folder.glob("preview.*"):
                 old.unlink()
-            if not instagram_fallback(v["url"], folder / "preview.mp4"):
+            if insta and COOKIES.exists() and instagram_fallback(v["url"], folder / "preview.mp4"):
+                pass
+            elif insta:
+                raise RuntimeError(
+                    "Instagram showed this server its login page instead of the reel, so the clip couldn't be "
+                    "fetched. Free fix: while logged in to instagram.com in your browser, export cookies.txt "
+                    "(e.g. with the 'Get cookies.txt LOCALLY' extension) and upload it with the Site cookies "
+                    "button, then press Try again."
+                    + (" Your uploaded cookies may have expired: export fresh ones." if COOKIES.exists() else ""))
+            else:
                 raise RuntimeError(friendly_error(why))
-        else:
+        elif r is not None:
             try:
                 info = json.loads(r.stdout.strip().splitlines()[-1])
             except Exception:  # noqa: BLE001
@@ -483,8 +531,10 @@ def fetch_preview(vid: str):
                   "description": info.get("description") or ""}
         if not v.get("handle") and handle_from_info(v["url"], info):
             fields["handle"] = handle_from_info(v["url"], info)
-        if v.get("title") in (None, "", v["url"]):
-            fields["title"] = (info.get("title") or info.get("description") or "Untitled")[:120]
+        new_title = info.get("title") or info.get("description") or ""
+        if (v.get("title") in (None, "", v["url"]) or is_login_wall(v.get("title"))) and new_title \
+                and not is_login_wall(new_title):
+            fields["title"] = new_title[:120]
         if not v.get("embed") and info.get("webpage_url"):
             fields["embed"] = embed_url(info["webpage_url"])
         src = next((p for p in folder.glob("preview.*") if p.suffix in (".mp4", ".webm", ".mkv", ".mov")), None)
@@ -496,7 +546,7 @@ def fetch_preview(vid: str):
         # One ffmpeg pass: 8 evenly spaced frames, small, tiled 4x2 into a single image.
         run(["ffmpeg", "-y", "-loglevel", "error", "-threads", "1", "-i", str(src), "-vf",
              f"fps=8/{max(dur, 1):.3f},scale=300:-2,tile=4x2", "-frames:v", "1", "-q:v", "5", str(sheet)])
-        update(vid, preview_error=None, **fields)
+        update(vid, preview_error=None, preview_state="ready", **{k: x for k, x in fields.items() if x})
     finally:
         PREVIEW.release()
 
@@ -507,7 +557,7 @@ def prefetch(vid: str):
     try:
         fetch_preview(vid)
     except Exception as e:  # noqa: BLE001
-        update(vid, preview_error=str(e)[-400:])
+        update(vid, preview_error=str(e)[-600:], preview_state="error")
 
 
 # ---------- preparing a video (download + Premiere-friendly files). Only runs when needed. ----------
@@ -1069,6 +1119,9 @@ def public(v: dict) -> dict:
     d["has_preview"] = preview_file(v["id"]) is not None
     d["has_cover"] = (folder / "cover").exists()
     d["preview_error"] = v.get("preview_error")
+    d["preview_state"] = v.get("preview_state")
+    if not d["title"] or d["title"] == v.get("url") or is_login_wall(d["title"]):
+        d["title"] = fallback_title(v)
     d["vo_ready"] = has_vo(v)
     d["vo_stale"] = (VIDEOS / v["id"] / "voiceover.wav").exists() and not d["vo_ready"]
     d["script_chars"] = len((v.get("script") or "").strip())
@@ -1079,6 +1132,12 @@ def public(v: dict) -> dict:
 @app.get("/api/videos")
 def list_videos():
     db = load()
+    for i in db["order"]:
+        v = db["videos"].get(i)
+        if v and not v.get("preview_error") and preview_file(i) is None and not v.get("prepared"):
+            t = PREVIEW_THREADS.get(i)
+            if t is None or not t.is_alive():
+                ensure_preview(i)
     return {"videos": [public(db["videos"][i]) for i in db["order"] if i in db["videos"]],
             "cookies": COOKIES.exists(), "ai_ready": bool(os.environ.get("ANTHROPIC_API_KEY")),
             "tts_ready": bool(voice.key()), "tones": list(TONES), "default_voice": voice.DEFAULT_VOICE,
