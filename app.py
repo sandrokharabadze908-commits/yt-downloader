@@ -197,7 +197,25 @@ def embed_url(url: str) -> str | None:
 
 
 EXPORTING: list[str] = []  # running export jobs: previews wait while this isn't empty
-PREVIEW = threading.Semaphore(1)  # one preview download at a time (the free server has 512 MB of memory)
+# Previews are small 480p copies (a few MB each) and mostly wait on the network, so several download at once.
+# Three keeps the free 512 MB server safe; set PREVIEW_PARALLEL on Render to change it.
+PREVIEW_PARALLEL = max(1, int(os.environ.get("PREVIEW_PARALLEL", "3")))
+PREVIEW = threading.Semaphore(PREVIEW_PARALLEL)
+SHEET = threading.Lock()  # the 8-moment image is made one at a time: it is the CPU-heavy step
+
+
+class _AllPreviewSlots:
+    """A full download (prepare) takes every preview slot, so no preview runs beside it."""
+    def __enter__(self):
+        for _ in range(PREVIEW_PARALLEL):
+            PREVIEW.acquire()
+
+    def __exit__(self, *exc):
+        for _ in range(PREVIEW_PARALLEL):
+            PREVIEW.release()
+
+
+ALL_PREVIEW_SLOTS = _AllPreviewSlots()
 PREVIEW_THREADS: dict[str, threading.Thread] = {}
 UA = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) "
                     "Chrome/131.0 Safari/537.36"}
@@ -438,11 +456,15 @@ def instagram_fallback(url: str, dest: Path) -> bool:
     vurl = instagram_video_url(url)
     if not vurl:
         return False
+    part = dest.with_suffix(".part")   # the player only sees the file once it is complete
     try:
-        return fetch_direct(vurl, dest)
+        if fetch_direct(vurl, part):
+            part.replace(dest)
+            return True
     except Exception:  # noqa: BLE001
-        dest.unlink(missing_ok=True)
-        return False
+        pass
+    part.unlink(missing_ok=True)
+    return False
 
 
 def ensure_preview(vid: str, wait: float = 0) -> bool:
@@ -544,8 +566,12 @@ def fetch_preview(vid: str):
         if not v.get("prepared"):
             fields["duration"] = dur
         # One ffmpeg pass: 8 evenly spaced frames, small, tiled 4x2 into a single image.
-        run(["ffmpeg", "-y", "-loglevel", "error", "-threads", "1", "-i", str(src), "-vf",
-             f"fps=8/{max(dur, 1):.3f},scale=300:-2,tile=4x2", "-frames:v", "1", "-q:v", "5", str(sheet)])
+        # The playable preview is ready now: show it right away, then make the image the AI reads.
+        update(vid, preview_error=None, preview_state="sheet", **{k: x for k, x in fields.items() if x})
+        fields = {}
+        with SHEET:
+            run(["ffmpeg", "-y", "-loglevel", "error", "-threads", "1", "-i", str(src), "-vf",
+                 f"fps=8/{max(dur, 1):.3f},scale=300:-2,tile=4x2", "-frames:v", "1", "-q:v", "5", str(sheet)])
         update(vid, preview_error=None, preview_state="ready", **{k: x for k, x in fields.items() if x})
     finally:
         PREVIEW.release()
@@ -612,7 +638,7 @@ def prepare(vid: str, on_start=None):
     if v.get("prepared") and final.exists() and (folder / "audio.wav").exists():
         return
     # One heavy job at a time, and no preview downloads meanwhile, keeps memory low on the small free server.
-    with WORK, PREVIEW:
+    with WORK, ALL_PREVIEW_SLOTS:
         if get(vid).get("prepared") and final.exists():
             return  # another action prepared it while we waited
         if on_start:
