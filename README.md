@@ -67,7 +67,17 @@ grabs a small low-res copy and one contact-sheet image of 8 moments, so AI write
 
 If downloads fail with a login or "not a bot" message, export `cookies.txt` from that site (instagram.com or tiktok.com) while logged in and upload it with the **Site cookies** button. Uploads from different sites are merged.
 
-## Run locally
+## Run on your Mac (free, fastest)
+
+Download `mac/Start YT Downloader.command`, put it on your Desktop and double-click it. The first start installs
+everything by itself in a few minutes (uv, Python, ffmpeg, no admin password) and asks for your API keys once.
+After that it starts in seconds, always fetches the latest version of the app from this repo, and opens
+http://localhost:8765. It uses all of your Mac's cores and never sleeps. Close the Terminal window to stop it.
+Keys live in `~/Library/Application Support/YT Downloader/keys.txt`.
+
+If macOS says it can't open the file, right-click it and choose **Open** once.
+
+## Run locally (any computer)
 
 ```
 pip install -r requirements.txt   # also needs ffmpeg installed

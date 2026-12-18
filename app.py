@@ -45,9 +45,11 @@ MAX_FRAMES = int(os.environ.get("MAX_FRAMES", "24"))
 # Fast, low-memory H.264 settings so encoding fits on a small free server.
 # zerolatency = no lookahead / B-frame buffers: measured ~135 MB peak for a 1080x1920 clip vs ~320 MB before,
 # so a conversion fits next to the app in the free plan's 512 MB. Files are a bit bigger; quality is the same.
+# FFMPEG_THREADS: 1 on the small server; the Mac launcher sets 0 (= use every core) for much faster encodes.
+THREADS = os.environ.get("FFMPEG_THREADS", "1")
 X264 = ["-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-tune", "zerolatency", "-pix_fmt", "yuv420p",
-        "-threads", "1"]
-DEC = ["-threads", "1"]  # single-threaded decoding: far fewer frame buffers in memory
+        "-threads", THREADS]
+DEC = ["-threads", THREADS]  # single-threaded decoding on the server: far fewer frame buffers in memory
 WORK = threading.Lock()
 
 lock = threading.Lock()
@@ -570,7 +572,7 @@ def fetch_preview(vid: str):
         update(vid, preview_error=None, preview_state="sheet", **{k: x for k, x in fields.items() if x})
         fields = {}
         with SHEET:
-            run(["ffmpeg", "-y", "-loglevel", "error", "-threads", "1", "-i", str(src), "-vf",
+            run(["ffmpeg", "-y", "-loglevel", "error", "-threads", THREADS, "-i", str(src), "-vf",
                  f"fps=8/{max(dur, 1):.3f},scale=300:-2,tile=4x2", "-frames:v", "1", "-q:v", "5", str(sheet)])
         update(vid, preview_error=None, preview_state="ready", **{k: x for k, x in fields.items() if x})
     finally:
@@ -1762,7 +1764,7 @@ def combine_job(job: str):
 # The combined render re-encodes every clip, which is slow on the free server's tiny CPU, so it renders at 720p
 # with the fastest encoder preset. The Premiere export needs no encoding at all and stays full quality.
 COMBINE_X264 = ["-c:v", "libx264", "-preset", "ultrafast", "-crf", "23", "-tune", "zerolatency", "-pix_fmt", "yuv420p",
-                "-threads", "1"]
+                "-threads", THREADS]
 
 
 def build_combined(vs: list[dict], job: dict | None = None) -> Path:
